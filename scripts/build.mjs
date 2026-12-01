@@ -1,4 +1,5 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -8,6 +9,17 @@ await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir);
 await cp(new URL('../public/', import.meta.url), outdir, { recursive: true });
 const result = await build({ entryPoints: ['public/app.js', 'public/phone.js'], outdir, bundle: true, format: 'esm', target: ['es2022'], minify: true, metafile: true });
+// Keep returning visitors on a matching set of HTML, scripts, and styles.
+for (const [page, assets] of [['index.html', ['style.css', 'app.js']], ['phone.html', ['phone.css', 'phone.js']]]) {
+  let html = await readFile(path.join(outdir, page), 'utf8');
+  for (const asset of assets) {
+    const digest = createHash('sha256').update(await readFile(path.join(outdir, asset))).digest('hex').slice(0, 12);
+    const reference = `"./${asset}"`;
+    if (!html.includes(reference)) throw new Error(`Missing ${asset} reference in ${page}.`);
+    html = html.replaceAll(reference, `"./${asset}?v=${digest}"`);
+  }
+  await writeFile(path.join(outdir, page), html);
+}
 const packages = new Set(Object.keys(result.metafile.inputs).filter(file => file.startsWith('node_modules/')).map(file => file.match(/^node_modules\/(?:@[^/]+\/)?[^/]+/)[0]));
 const notices = [];
 for (const directory of [...packages].sort()) {
