@@ -4,7 +4,27 @@
 // clients: this file is public. Never paste an account-wide API secret here.
 // See README.md: Configure a relay for this deployment.
 export const iceServers = [
-  { urls: ['stun:stun.l.google.com:19302'] },
+  { urls: 'stun:stun.relay.metered.ca:80' },
+  {
+    urls: 'turn:global.relay.metered.ca:80',
+    username: 'df071e0a6b8f74cc52b95ce7',
+    credential: '9WUrEWktcFuwefJi',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+    username: 'df071e0a6b8f74cc52b95ce7',
+    credential: '9WUrEWktcFuwefJi',
+  },
+  {
+    urls: 'turn:global.relay.metered.ca:443',
+    username: 'df071e0a6b8f74cc52b95ce7',
+    credential: '9WUrEWktcFuwefJi',
+  },
+  {
+    urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+    username: 'df071e0a6b8f74cc52b95ce7',
+    credential: '9WUrEWktcFuwefJi',
+  },
 ];
 
 for (const server of iceServers) {
