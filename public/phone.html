@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#071b20">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Turn your phone's movement into live control signals for IMU Connect.">
+  <title>Phone sender · IMU Connect</title>
+  <link rel="stylesheet" href="./phone.css">
+  <script type="module" src="./phone.js"></script>
+</head>
+<body>
+  <main class="phone-shell">
+    <header class="topbar">
+      <a class="brand" href="./" aria-label="IMU Connect home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>IMU<span>connect</span></a>
+      <span class="eyebrow">Phone sender</span>
+    </header>
+
+    <section class="intro" aria-labelledby="page-title">
+      <p class="eyebrow accent">Movement becomes music</p>
+      <h1 id="page-title">Your phone.<br>Your controller.</h1>
+      <p>Send movement to the IMU Connect workspace on your computer. No app to install.</p>
+    </section>
+
+    <section class="sender-panel" aria-labelledby="sender-title">
+      <div class="connection-line"><span id="connection-badge" class="badge" data-state="waiting">Connecting</span><span id="sensor-badge" class="sensor-status">Sensors off</span></div>
+      <div class="device-stage" aria-hidden="true">
+        <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+        <div class="phone-glyph" id="phone-glyph"><span class="phone-camera"></span><span class="phone-signal"><i></i><i></i><i></i><i></i><i></i></span><span class="phone-home"></span></div>
+        <span class="axis-label axis-x">X</span><span class="axis-label axis-y">Y</span><span class="axis-label axis-z">Z</span>
+      </div>
+      <div class="status-copy" aria-live="polite" aria-atomic="true">
+        <h2 id="sender-title">Connecting to your computer</h2>
+        <p id="status-message">Keep the desktop workspace open while your phone pairs.</p>
+      </div>
+      <button id="start-sensors" class="primary-button" type="button" disabled>Start sensors</button>
+      <button id="pair-again" class="secondary-button" type="button" hidden>Pair again</button>
+      <p id="permission-note" class="permission-note">You choose when sensor access starts. Camera and microphone access are not needed.</p>
+
+      <div class="metrics" aria-label="Live sending statistics">
+        <div><strong id="stream-count">0</strong><span>active streams</span></div>
+        <div><strong id="send-rate">0</strong><span>packets / second</span></div>
+      </div>
+    </section>
+
+    <section class="readings-panel" aria-labelledby="readings-title">
+      <div class="section-heading"><h2 id="readings-title">On your phone</h2><span class="eyebrow">Live readings</span></div>
+      <dl class="sensor-list">
+        <div><dt>Acceleration <span>m/s² · without gravity</span></dt><dd id="acceleration-reading">Waiting</dd></div>
+        <div><dt>Acceleration + gravity <span>m/s²</span></dt><dd id="gravity-reading">Waiting</dd></div>
+        <div><dt>Rotation rate <span>°/s</span></dt><dd id="rotation-reading">Waiting</dd></div>
+        <div><dt>Orientation <span>°</span></dt><dd id="orientation-reading">Waiting</dd></div>
+      </dl>
+      <p class="small-note">Available sensors vary by phone and browser. Missing readings stay empty; they are never replaced with zero.</p>
+    </section>
+
+    <section class="help-panel" aria-labelledby="help-title">
+      <h2 id="help-title">Keep the connection flowing</h2>
+      <ul>
+        <li>Use the same Wi-Fi network as your computer and leave its workspace open.</li>
+        <li id="wake-note">Keep this page visible and the screen awake. Switching apps pauses sensor sending.</li>
+        <li>Hold the phone consistently when calibrating. Sensor axes follow the device; rotating the screen does not remap them.</li>
+      </ul>
+      <details>
+        <summary>Pairing or sensor access not working?</summary>
+        <p>Open this link in your phone’s full browser, rather than an embedded QR scanner or messaging browser. Use Safari on iPhone or Chrome on Android, and allow motion access when asked.</p>
+        <p>If access was denied, check the browser’s site permissions, then reopen the current QR code. This page must use HTTPS. For pairing problems, try the same Wi-Fi network on both devices, disable a VPN temporarily, and avoid guest networks that isolate devices.</p>
+        <p>Pairing uses an online signaling service. Some restricted networks block direct browser connections. If “Pair again” does not help, generate a fresh pairing code on the computer.</p>
+      </details>
+    </section>
+    <footer>IMU Connect <span>·</span> MUK Labs <span>·</span> Sensor values travel over a direct encrypted browser connection.</footer>
+  </main>
+</body>
+</html>

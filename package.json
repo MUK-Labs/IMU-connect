@@ -1,0 +1,25 @@
+{
+  "name": "imu-connect",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A guided smartphone sensor to MIDI workspace, with a local UDP receiver.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node bridge/index.mjs",
+    "dev": "node bridge/index.mjs",
+    "test": "node --test tests/*.test.js",
+    "build": "node scripts/build.mjs",
+    "simulate": "node scripts/simulate.mjs"
+  },
+  "dependencies": {
+    "peerjs": "1.5.5",
+    "qrcode": "1.5.4",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
