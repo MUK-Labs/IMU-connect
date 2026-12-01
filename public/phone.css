@@ -3,3 +3,4 @@
 .connection-details{margin:0 0 20px;padding:14px 0;border-top:1px solid var(--line);font-size:.82rem;color:#b5cbc5}.connection-details summary{cursor:pointer;color:#cce5dc}.connection-details dl{margin:14px 0 0}.connection-details dl>div{display:grid;grid-template-columns:85px 1fr;gap:12px;padding:6px 0}.connection-details dt{color:#91acac}.connection-details dd{margin:0;overflow-wrap:anywhere}
 
 .connection-details pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font: .78rem/1.6 ui-monospace,monospace;text-align:left}.connection-details .fine{font-size:.75rem;line-height:1.5;text-align:left}
+.wake-note{font-size:.8125rem;line-height:1.5;text-align:center;color:var(--muted);margin:14px auto 0;max-width:355px}.wake-note[data-state="active"]{color:var(--accent)}.wake-note[data-state="warning"],.wake-note[data-state="unsupported"]{color:#f5d0b9}.wake-retry{min-height:44px;font-size:.875rem}

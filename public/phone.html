@@ -38,6 +38,8 @@
       <button id="start-sensors" class="primary-button" type="button" disabled>Start sensors</button>
       <button id="pair-again" class="secondary-button" type="button" hidden>Pair again</button>
       <button id="reload-phone" class="secondary-button" type="button" hidden>Reload page</button>
+      <p id="wake-note" class="wake-note" data-state="idle" role="status">The screen will stay awake while sending, if your browser allows it.</p>
+      <button id="wake-retry" class="secondary-button wake-retry" type="button" hidden>Keep screen awake</button>
       <p id="permission-note" class="permission-note">Start sensors becomes available once the computer connects. Allow motion access if asked; some browsers do not show a popup.</p>
       <noscript><p class="permission-note">JavaScript is required. Enable it in this browser, then reopen the complete pairing link.</p></noscript>
       <details class="connection-details"><summary>Connection details</summary><dl><div><dt>Phone app</dt><dd id="phone-app-state">Loading</dd></div><div><dt>Pairing stage</dt><dd id="pairing-detail">Waiting for the phone app</dd></div><div><dt>Relay</dt><dd id="phone-relay">Checking configuration</dd></div></dl><pre id="phone-network">Waiting for the phone app</pre><p class="fine">Connection states and route counts only; no network addresses or pairing code.</p></details>
@@ -63,7 +65,7 @@
       <h2 id="help-title">Keep the connection flowing</h2>
       <ul>
         <li>Use the same Wi-Fi network as your computer and leave its workspace open.</li>
-        <li id="wake-note">Keep this page visible and the screen awake. Switching apps pauses sensor sending.</li>
+        <li>The screen stays awake automatically while sending when supported. Keep this page visible; switching apps or locking the phone pauses sending.</li>
         <li>Hold the phone consistently when calibrating. Sensor axes follow the device; rotating the screen does not remap them.</li>
       </ul>
       <details>

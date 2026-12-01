@@ -7,7 +7,7 @@ const ui = {
   connection: $('connection-badge'), sensor: $('sensor-badge'), title: $('sender-title'),
   message: $('status-message'), start: $('start-sensors'), pair: $('pair-again'),
   permissions: $('permission-note'), count: $('stream-count'), rate: $('send-rate'),
-  wake: $('wake-note'), glyph: $('phone-glyph'), detail: $('pairing-detail'),
+  wake: $('wake-note'), wakeRetry: $('wake-retry'), glyph: $('phone-glyph'), detail: $('pairing-detail'),
 };
 const params = new URLSearchParams(location.hash.slice(1));
 const receiver = params.get('receiver');
@@ -29,6 +29,7 @@ let pairingTimer = null;
 let sendTimer = null;
 let noDataTimer = null;
 let screenLock = null;
+let screenLockRequest = null;
 let sentInWindow = 0;
 let rateWindow = performance.now();
 let lastSendAt = -Infinity;
@@ -55,6 +56,56 @@ function resetReadings() {
   ui.glyph.style.transform = '';
 }
 
+function wakeStatus(state, message) {
+  ui.wake.dataset.state = state;
+  ui.wake.textContent = message;
+  ui.wakeRetry.hidden = state !== 'warning' || !running;
+}
+
+function releaseScreenLock() {
+  // Invalidate pending requests too: a late result must not outlive this run.
+  screenLockRequest = null;
+  const lock = screenLock;
+  screenLock = null;
+  lock?.release().catch(() => {});
+  wakeStatus('idle', 'The screen will stay awake while sending, if your browser allows it.');
+}
+
+async function keepScreenAwake() {
+  if (!running || document.visibilityState !== 'visible' || screenLock || screenLockRequest) return;
+  if (typeof navigator.wakeLock?.request !== 'function') {
+    wakeStatus('unsupported', 'This browser cannot keep the screen awake automatically. Keep it awake manually while sending.');
+    return;
+  }
+  const request = {};
+  screenLockRequest = request;
+  wakeStatus('pending', 'Keeping the screen awake…');
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (screenLockRequest !== request || !running || document.visibilityState !== 'visible') {
+      await lock.release();
+      return;
+    }
+    if (lock.released) {
+      wakeStatus('warning', 'The screen may sleep. Your browser released keep-awake; you can try again.');
+      return;
+    }
+    screenLock = lock;
+    lock.addEventListener('release', () => {
+      if (screenLock !== lock) return;
+      screenLock = null;
+      wakeStatus('warning', 'The screen may sleep. Your browser released keep-awake; you can try again.');
+    });
+    wakeStatus('active', 'Screen kept awake while sending.');
+  } catch {
+    if (screenLockRequest === request) {
+      wakeStatus('warning', 'The screen may sleep. Keep-awake was blocked; check battery saver or keep the screen awake manually.');
+    }
+  } finally {
+    if (screenLockRequest === request) screenLockRequest = null;
+  }
+}
+
 function stopSensors({ notify = true, message = 'Tap Start sensors whenever you are ready to move again.' } = {}) {
   const wasRunning = running;
   running = false;
@@ -69,11 +120,7 @@ function stopSensors({ notify = true, message = 'Tap Start sensors whenever you 
   dirty = false;
   hasSent = false;
   sentInWindow = 0;
-  if (screenLock) {
-    screenLock.release().catch(() => {});
-    screenLock = null;
-  }
-  ui.wake.textContent = 'Keep this page visible and the screen awake. Switching apps pauses sensor sending.';
+  releaseScreenLock();
   document.body.classList.remove('is-streaming');
   ui.start.textContent = 'Start sensors';
   ui.start.dataset.running = 'false';
@@ -360,24 +407,12 @@ async function startSensors() {
   noDataTimer = setTimeout(() => {
     if (running && !hasSent) setStatus('No sensor readings yet', 'This browser has not provided motion data. Try moving your phone, check motion permissions, or open the link in your phone’s full browser.');
   }, 4500);
-  if (navigator.wakeLock?.request) {
-    try {
-      const lock = await navigator.wakeLock.request('screen');
-      if (!running || attempt !== generation) { await lock.release(); return; }
-      screenLock = lock;
-      ui.wake.textContent = 'The screen is being kept awake while this page is visible. Switching apps pauses sensor sending.';
-      lock.addEventListener('release', () => {
-        if (screenLock === lock) {
-          screenLock = null;
-          ui.wake.textContent = 'Keep this page visible and the screen awake. Switching apps pauses sensor sending.';
-        }
-      });
-    } catch { /* Keeping the screen awake is optional and may be denied by the OS. */ }
-  }
+  await keepScreenAwake();
 }
 
 ui.start.addEventListener('click', startSensors);
 ui.pair.addEventListener('click', pair);
+ui.wakeRetry.addEventListener('click', keepScreenAwake);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && running) stopSensors({ message: 'Sending paused when this page moved into the background. Tap Start sensors to resume.' });
 });

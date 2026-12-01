@@ -29,12 +29,33 @@ class PeerEmitter {
   emit(name, event) { for (const callback of this.handlers.get(name) ?? []) callback(event); }
 }
 
-function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&key=session-test-key', historyThrows = false, connectThrows = false } = {}) {
+function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&key=session-test-key', historyThrows = false, connectThrows = false, wakeLock = 'unsupported' } = {}) {
   const elements = new Map();
   const sent = [];
   const diagnostics = [];
   const permissionCalls = [];
   const pendingPermissions = [];
+  const wakeRequests = [];
+  const wakeLocks = [];
+  const pendingWakeRequests = [];
+  function makeWakeLock() {
+    const lock = Object.assign(new EventTargetStub(), {
+      released: wakeLock === 'released', releaseCalls: 0,
+      revoke() { this.released = true; this.dispatch('release'); },
+      release() { this.releaseCalls++; this.revoke(); return Promise.resolve(); },
+    });
+    wakeLocks.push(lock);
+    return lock;
+  }
+  const navigator = wakeLock === 'unsupported' ? {} : {
+    wakeLock: { request(type) {
+      wakeRequests.push(type);
+      if (wakeLock === 'pending') return new Promise((resolve, reject) => pendingWakeRequests.push({
+        resolve() { const lock = makeWakeLock(); resolve(lock); return lock; }, reject,
+      }));
+      return wakeLock === 'denied' ? Promise.reject(new Error('NotAllowedError')) : Promise.resolve(makeWakeLock());
+    } },
+  };
   const timers = new Map();
   let timerId = 0;
   let now = 0;
@@ -93,7 +114,7 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     getPeerOptions, relayConfigured, relayStatus,
     observeConnection(connection, callback) { const observer = {connection, callback, stopped:false}; diagnostics.push(observer); callback('ICE: new'); return () => { observer.stopped = true; }; },
     formatConnectionDiagnostics: report => report,
-    Peer: PeerStub, document, window, navigator: {}, URLSearchParams, Date,
+    Peer: PeerStub, document, window, navigator, URLSearchParams, Date,
     location,
     history: { replaceState(_state, _unused, url) { if (historyThrows) throw new Error('Simulated history SecurityError'); replacedUrl = url; location.hash = ''; } },
     performance: { now: () => now },
@@ -122,6 +143,9 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
   }
   return {
     element, window, document, location, reloadHashes, sent, permissionCalls, pendingPermissions, peers, connections, diagnostics,
+    wakeRequests, wakeLocks, pendingWakeRequests,
+    setWakeBehavior(value) { wakeLock = value; },
+    retryWake() { return element('wake-retry').dispatch('click')[0]; },
     get peer() { return peer; },
     get connection() { return connection; },
     get replacedUrl() { return replacedUrl; },
@@ -428,4 +452,121 @@ test('phone keeps the last route report after timeout and ignores diagnostic upd
   assert.equal(phone.element('phone-network').textContent, 'Waiting for the pairing service');
   phone.openService();
   assert.equal(phone.element('phone-network').textContent, 'ICE: new');
+});
+
+const flushPromises = () => new Promise(resolve => setImmediate(resolve));
+
+test('screen stays awake automatically during a sensor run and releases on Stop', async () => {
+  const phone = createPhone({ wakeLock: 'granted' });
+  await phone.clickStart();
+  assert.equal(phone.wakeRequests.length, 0, 'pairing alone must not keep the screen awake');
+  phone.pair();
+  assert.equal(phone.wakeRequests.length, 0);
+  await phone.clickStart();
+  assert.deepEqual(phone.wakeRequests, ['screen']);
+  assert.equal(phone.element('wake-note').dataset.state, 'active');
+  assert.match(phone.element('wake-note').textContent, /Screen kept awake/);
+  assert.equal(phone.element('wake-retry').hidden, true);
+  await phone.retryWake();
+  assert.equal(phone.wakeRequests.length, 1, 'no second lock while one is held');
+  await phone.clickStart();
+  assert.equal(phone.wakeLocks[0].releaseCalls, 1);
+  assert.equal(phone.element('wake-note').dataset.state, 'idle');
+  await phone.clickStart();
+  assert.equal(phone.wakeRequests.length, 2, 'restarting sensors reacquires automatically');
+  assert.equal(phone.wakeLocks[1].released, false);
+  phone.wakeLocks[0].dispatch('release');
+  assert.equal(phone.element('wake-note').dataset.state, 'active', 'old release event cannot change the new status');
+});
+
+test('no wake lock is requested when both sensor permissions are denied', async () => {
+  const phone = createPhone({ permissions: 'denied', wakeLock: 'granted' });
+  phone.pair(); await phone.clickStart();
+  assert.equal(phone.wakeRequests.length, 0);
+});
+
+test('unsupported or denied wake lock shows guidance without interrupting sensor delivery', async () => {
+  for (const behavior of ['unsupported', 'denied']) {
+    const phone = createPhone({ wakeLock: behavior });
+    phone.pair(); await phone.clickStart();
+    assert.equal(phone.element('wake-note').dataset.state, behavior === 'unsupported' ? 'unsupported' : 'warning');
+    assert.match(phone.element('wake-note').textContent, /manually/);
+    assert.equal(phone.element('wake-retry').hidden, behavior === 'unsupported');
+    phone.motion({ acceleration: { x: 1 } }); phone.tick(34);
+    assert.equal(phone.packets().length, 1);
+    if (behavior === 'denied') {
+      phone.setWakeBehavior('granted');
+      await phone.retryWake();
+      assert.equal(phone.element('wake-note').dataset.state, 'active');
+    }
+  }
+});
+
+test('system release is reported and offers retry without an automatic request loop', async () => {
+  for (const behavior of ['granted', 'released']) {
+    const phone = createPhone({ wakeLock: behavior });
+    phone.pair(); await phone.clickStart();
+    if (behavior === 'granted') phone.wakeLocks[0].revoke();
+    assert.equal(phone.element('wake-note').dataset.state, 'warning');
+    assert.equal(phone.element('wake-retry').hidden, false);
+    phone.advance(1000);
+    assert.equal(phone.wakeRequests.length, 1);
+    assert.equal(phone.window.count('devicemotion'), 1);
+    phone.setWakeBehavior('granted');
+    await phone.retryWake();
+    assert.equal(phone.element('wake-note').dataset.state, 'active');
+    assert.equal(phone.wakeRequests.length, 2);
+  }
+});
+
+test('late wake acquisition from an earlier sensor run cannot replace or leak the current lock', async () => {
+  const phone = createPhone({ wakeLock: 'pending' });
+  phone.pair();
+  const firstStart = phone.clickStart(); await flushPromises();
+  assert.equal(phone.element('wake-note').dataset.state, 'pending');
+  await phone.retryWake();
+  assert.equal(phone.wakeRequests.length, 1, 'coalesce retries while a request is pending');
+  await phone.clickStart();
+  const secondStart = phone.clickStart(); await flushPromises();
+  const currentLock = phone.pendingWakeRequests[1].resolve(); await secondStart;
+  const oldLock = phone.pendingWakeRequests[0].resolve(); await firstStart;
+  assert.equal(oldLock.releaseCalls, 1, 'release stale grants even while a newer run is active');
+  assert.equal(currentLock.released, false);
+  assert.equal(phone.element('wake-note').dataset.state, 'active');
+  await phone.clickStart();
+  assert.equal(currentLock.releaseCalls, 1, 'the current sentinel remains owned until Stop');
+});
+
+test('rejection from an earlier wake request cannot clear a newer pending request or overwrite its status', async () => {
+  const phone = createPhone({ wakeLock: 'pending' });
+  phone.pair();
+  const firstStart = phone.clickStart(); await flushPromises();
+  await phone.clickStart();
+  const secondStart = phone.clickStart(); await flushPromises();
+  phone.pendingWakeRequests[0].reject(new Error('Old denial')); await firstStart;
+  assert.equal(phone.element('wake-note').dataset.state, 'pending');
+  await phone.retryWake();
+  assert.equal(phone.wakeRequests.length, 2);
+  phone.pendingWakeRequests[1].resolve(); await secondStart;
+  assert.equal(phone.element('wake-note').dataset.state, 'active');
+});
+
+test('backgrounding, disconnecting, and leaving release held or pending wake locks', async () => {
+  for (const stop of [phone => phone.setVisibility('hidden'), phone => phone.closeChannel(), phone => phone.window.dispatch('pagehide')]) {
+    for (const behavior of ['granted', 'pending']) {
+      const phone = createPhone({ wakeLock: behavior });
+      phone.pair();
+      const starting = phone.clickStart(); await flushPromises();
+      stop(phone);
+      const lock = behavior === 'pending' ? phone.pendingWakeRequests[0].resolve() : phone.wakeLocks[0];
+      await starting;
+      assert.equal(lock.releaseCalls, 1);
+      assert.equal(phone.element('wake-note').dataset.state, 'idle');
+      assert.equal(phone.element('wake-retry').hidden, true);
+      assert.equal(phone.window.count('devicemotion'), 0);
+      phone.setVisibility('visible');
+      await phone.retryWake();
+      assert.equal(phone.wakeRequests.length, 1, 'returning must not restart sending or wake lock');
+    }
+  }
 });

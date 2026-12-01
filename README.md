@@ -62,7 +62,7 @@ Once GitHub Pages deployment has succeeded, open [IMU-connect](https://muk-labs.
 
 1. Select **Phone browser**, open **Set up connection**, and click **Create pairing code**.
 2. Scan its QR code with the phone, or open the complete pairing link in the phone's browser.
-3. Wait for the phone to connect, then tap **Start sensors**. Allow motion/orientation access if asked; some browsers start without a permission prompt. Keep that page visible and the phone awake.
+3. Wait for the phone to connect, then tap **Start sensors**. Allow motion/orientation access if asked; some browsers start without a permission prompt. Keep that page visible. It automatically requests that the screen stay awake while sending; **Screen kept awake while sending** confirms it is active. If the browser blocks it, the page shows guidance and a retry button. Stopping sensors releases it.
 4. Move the phone and confirm that live values and plots appear on the desktop.
 5. In **Explore signals**, select a stream and click **Map this signal**. Set its input range, MIDI channel, and CC number. Repeat for other streams.
 6. Click **Enable MIDI**, choose the output port, and click **Start MIDI output**.
