@@ -119,10 +119,8 @@ function selectSource(source) {
   for (const id of ['#zig-install','#zig-guide','#zig-format','#zig-rate']) $(id).hidden = source !== 'zigsim';
   if (source === 'zigsim') QRCode.toCanvas($('#zig-store-qr'), 'https://apps.apple.com/app/id1112909974', {width:156,margin:2,color:{dark:'#153e35',light:'#ffffff'}}).catch(() => { $('#zig-store-qr').hidden = true; });
   $('#app-guide-title').textContent = source === 'zigsim' ? 'Set up ZIG SIM' : source === 'hyperimu' ? 'Configure HyperIMU' : 'Configure your OSC app';
-  $('#connect-title').textContent = source === 'zigsim' ? 'Connect ZIG SIM' : source === 'browser' ? 'Meet your new instrument.' : 'Connect your sensor app';
   $('#app-settings-intro').textContent = source === 'zigsim' ? 'Open ZIG SIM’s Settings tab and enter these values.' : 'Copy these values into your phone app.';
   $('#receiver-command').textContent = `node bridge/index.mjs --open --source ${source === 'browser' ? 'zigsim' : source}`;
-  $('#connect-lead').textContent = source === 'browser' ? 'A phone, a browser, and a little movement.' : source === 'zigsim' ? 'Install the free iOS app, start the receiver, then copy your connection settings.' : 'Use your existing app with the local UDP receiver.';
   updateReceiverUI();
 }
 $$('[data-source]').forEach(button => button.addEventListener('click', () => selectSource(button.dataset.source)));
