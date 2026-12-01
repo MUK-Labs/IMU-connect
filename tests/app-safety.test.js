@@ -8,9 +8,9 @@ import { validateMotion } from '../public/protocol.js';
 
 const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;$/gm, '');
 
-function workspace() {
+function workspace(options = {}) {
   let time = 10_000, sequence = 0;
-  const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [];
+  const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [], replacedUrls = [];
   class Element {
     constructor(tag = 'div') { this.tag = tag; this.dataset = {}; this.children = []; this.options = []; this.listeners = new Map(); this.style = {}; this.value = ''; this.clientWidth = 0; this.clientHeight = 0; this.classList = { toggle() {}, add() {}, remove() {} }; }
     addEventListener(name, callback) { this.listeners.set(name, callback); }
@@ -19,15 +19,15 @@ function workspace() {
     removeAttribute(name) { delete this[name]; }
     append(...children) { this.children.push(...children); }
     prepend(...children) { this.children.unshift(...children); }
-    replaceChildren(...children) { this.children = children; this.options = children; }
-    add(option) { this.children.push(option); this.options = this.children; }
+    replaceChildren(...children) { this.children = children; this.options = children; if (this.tag === 'select') this.value = children[0]?.value || ''; }
+    add(option) { const first = !this.children.length; this.children.push(option); this.options = this.children; if (this.tag === 'select' && first) this.value = option.value; }
     set innerHTML(value) { this.html = value; this.children = []; }
     get innerHTML() { return this.html || ''; }
     querySelector(tag) { return this.children.find(child => child.tag === tag) || this.children.map(child => child.querySelector?.(tag)).find(Boolean); }
     click() { return this.fire('click'); }
   }
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector, new Element());
+    if (!elements.has(selector)) elements.set(selector, new Element(['#ip-select', '#midi-outputs', '#receiver-os'].includes(selector) ? 'select' : 'div'));
     return elements.get(selector);
   };
   class Connection extends EventEmitter {
@@ -41,7 +41,7 @@ function workspace() {
   }
   class Socket extends EventEmitter {
     static OPEN = 1;
-    constructor() { super(); this.readyState = 1; sockets.push(this); }
+    constructor(url) { super(); this.url = url; this.readyState = 1; sockets.push(this); }
     addEventListener(name, callback) { this.on(name, callback); }
     close() { if (this.readyState !== 3) { this.readyState = 3; this.emit('close'); } }
     packet(data) { this.emit('message', { data: JSON.stringify(data) }); }
@@ -54,8 +54,8 @@ function workspace() {
   const context = vm.createContext({
     ...mapping, validateMotion, Peer, QRCode: { toCanvas: async () => {} },
     document, devicePixelRatio: 1, navigator: {}, window: { scrollTo() {}, addEventListener() {} },
-    location: { hash: '', pathname: '/', search: '', hostname: 'example.com', href: 'https://example.com/' },
-    history: { replaceState() {} }, localStorage: { getItem() { return null; }, setItem() {} },
+    location: new URL(options.url || 'https://example.com/'),
+    history: { replaceState(_state, _title, url) { replacedUrls.push(url); } }, localStorage: { getItem() { return null; }, setItem() {} },
     performance: { now: () => time }, Date: class extends Date { static now() { return time; } },
     crypto: { randomUUID: () => `uuid-${++sequence}` }, URL, URLSearchParams, WebSocket: Socket,
     Option: class extends Element { constructor(text, value = '') { super('option'); this.textContent = text; this.value = value; } },
@@ -64,7 +64,7 @@ function workspace() {
     setTimeout(callback, ms) { const timer = { callback, ms, active: true }; timeouts.push(timer); return timer; },
     clearTimeout(timer) { if (timer) timer.active = false; },
   });
-  vm.runInContext(source + '\nglobalThis.hooks = {state, acceptSamples, renderStreams, clearSignals, disconnect, armProblem};', context);
+  vm.runInContext(source + '\nglobalThis.hooks = {state, acceptSamples, renderStreams, clearSignals, disconnect, armProblem, selectSource};', context);
   const hooks = context.hooks;
   const sentMidi = [];
   hooks.state.output = { id: 'midi', state: 'connected', send: bytes => sentMidi.push(bytes) };
@@ -77,7 +77,7 @@ function workspace() {
     return { peer, connection };
   }
   return {
-    ...hooks, element, pair, Connection, sentMidi, sockets, route, timeouts,
+    ...hooks, element, pair, Connection, sentMidi, sockets, route, timeouts, replacedUrls,
     advance(ms) { time += ms; },
     tick(ms) { intervals.filter(timer => timer.active && timer.ms === ms).forEach(timer => timer.callback()); },
   };
@@ -186,4 +186,94 @@ test('rate uses elapsed time and sample bounds prevent arbitrary arrays refreshi
   app.advance(2000); app.tick(1000);
   assert.equal(app.state.rate, 15);
   assert.equal(app.state.lastSample, lastSample);
+});
+
+test('receiver links choose the requested source and auto-connect only on a matching loopback port', () => {
+  for (const host of ['127.0.0.1', 'localhost']) {
+    const app = workspace({ url: `http://${host}:8080/#token=private-token&bridgePort=8080&source=zigsim` });
+    assert.equal(app.state.source, 'zigsim');
+    assert.equal(app.element('#bridge-token').value, 'private-token');
+    assert.equal(app.sockets.length, 1);
+    assert.equal(app.sockets[0].url, 'ws://127.0.0.1:8080/ws?token=private-token');
+    assert.deepEqual(app.replacedUrls, ['/']);
+    assert.equal(app.state.armed, false);
+  }
+  for (const url of [
+    'https://muk-labs.github.io/IMU-connect/#token=secret&bridgePort=8080&source=zigsim',
+    'http://localhost:8080/#token=secret&bridgePort=9090&source=zigsim',
+    'http://127.0.0.1:8080/#token=secret&bridgePort=8080&source=browser',
+    'http://192.168.1.25:8080/#token=secret&bridgePort=8080&source=zigsim',
+    'http://localhost.example.com:8080/#token=secret&bridgePort=8080&source=zigsim',
+    'http://localhost:8080/#token=&bridgePort=8080&source=zigsim',
+  ]) assert.equal(workspace({ url }).sockets.length, 0, url);
+  for (const source of ['browser', 'hyperimu', 'zigsim', 'osc']) {
+    const app = workspace({ url: `https://muk-labs.github.io/IMU-connect/#token=secret&source=${source}` });
+    assert.equal(app.state.source, source);
+  }
+  assert.equal(workspace({ url: 'https://example.com/#token=secret&source=unknown' }).state.source, 'hyperimu');
+});
+
+test('switching between native app guides keeps the receiver and selected IP but stops MIDI', async () => {
+  const app = workspace({ url: 'http://localhost:8080/#token=secret&bridgePort=8080&source=zigsim' });
+  const socket = app.sockets[0];
+  socket.packet({ type: 'hello', protocolVersion: 1, udpPort: 2055, addresses: [{ name: 'Wi-Fi', address: '192.168.1.25' }, { name: 'Ethernet', address: '10.0.0.5' }] });
+  app.element('#ip-select').value = '10.0.0.5';
+  socket.packet({ type: 'packet', format: 'osc', source: { address: '192.168.1.20' }, streams: [{ id: 'sensor:1', label: 'Gesture', value: 0.5 }] });
+  app.route('sensor:1'); await app.element('#arm').fire('click');
+  assert.equal(app.state.armed, true);
+  for (const source of ['hyperimu', 'osc', 'zigsim']) {
+    app.selectSource(source);
+    assert.equal(app.state.source, source);
+    assert.equal(app.state.socket, socket);
+    assert.equal(socket.readyState, 1);
+    assert.equal(app.state.mode, 'bridge');
+    assert.equal(app.state.armed, false);
+    assert.equal(app.state.streams.size, 0);
+    assert.equal(app.state.lastSample, 0);
+    app.tick(1000);
+    assert.equal(app.element('#ip-select').value, '10.0.0.5');
+    assert.equal(app.element('#ip-select').options.length, 2);
+    assert.equal(app.element('#receiver-install').hidden, true);
+    assert.equal(app.element('#receiver-ready').hidden, false);
+    assert.equal(app.element('#copy-ip').disabled, false);
+  }
+  app.selectSource('browser');
+  assert.equal(app.state.socket, null);
+  assert.equal(socket.readyState, 3);
+  assert.equal(app.element('#receiver-install').hidden, false);
+  assert.equal(app.element('#copy-ip').disabled, true);
+});
+
+test('ZIG SIM ranges reach new mappings and reception status distinguishes recognized motion', async () => {
+  const app = workspace({ url: 'http://localhost:8080/#token=secret&bridgePort=8080&source=zigsim' });
+  const socket = app.sockets[0];
+  socket.packet({ type: 'hello', protocolVersion: 1, udpPort: 2055, addresses: [{ name: 'Wi-Fi', address: '192.168.1.25' }] });
+  const packet = streams => ({ type: 'packet', format: 'osc', source: { address: '192.168.1.20' }, streams });
+  socket.packet(packet([{ id: 'generic', label: '/unknown · argument 1', value: 1 }])); app.tick(1000);
+  assert.match(app.element('#zig-reception').textContent, /no recognized ZIG SIM motion stream/);
+  const id = '192.168.1.20|osc|%2FZIGSIM%2Fphone%2Fgyro|0';
+  socket.packet(packet([{ id, label: 'ZIG SIM · Gyro X (rad/s)', value: 0.5, range: { min: -Math.PI, max: Math.PI } }]));
+  app.state.focus = id; app.tick(1000);
+  assert.match(app.element('#zig-reception').textContent, /ZIG SIM is sending motion/);
+  await app.element('#add-mapping').fire('click');
+  assert.equal(app.state.mappings[0].streamId, id);
+  assert.equal(app.state.mappings[0].min, -Math.PI);
+  assert.equal(app.state.mappings[0].max, Math.PI);
+  assert.equal(app.state.armed, false);
+  app.advance(2100); app.tick(1000);
+  assert.match(app.element('#zig-reception').textContent, /Receiver ready/);
+  assert.equal(app.element('#receiver-install').hidden, true);
+  socket.close();
+  assert.equal(app.state.zigLastSample, 0);
+  assert.equal(app.element('#receiver-install').hidden, false);
+});
+
+test('invalid suggested ranges cannot become mapping settings', async () => {
+  for (const range of [{ min: 2, max: 1 }, { min: '0', max: 1 }, { min: -Infinity, max: 1 }]) {
+    const app = workspace();
+    app.acceptSamples([{ id: 'generic', label: 'Test stream', value: 0, range }], 'Test');
+    await app.element('#add-mapping').fire('click');
+    assert.equal(app.state.mappings[0].min, -1);
+    assert.equal(app.state.mappings[0].max, 1);
+  }
 });

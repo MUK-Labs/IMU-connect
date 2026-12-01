@@ -1,6 +1,6 @@
 # Architecture and limitations
 
-IMU-connect has two input paths. The main path reads the phone's sensors in its browser and sends measurements over WebRTC; users do not install a phone app or local receiver. An optional Node.js receiver supports existing UDP sensor apps. Both paths feed the same desktop visualization and MIDI mapping interface.
+IMU-connect has two input paths. The phone-browser path reads sensors and sends measurements over WebRTC without installing a phone app or local receiver. Native apps such as ZIG SIM use a downloadable Node.js UDP receiver. Both paths feed the same desktop visualization and MIDI mapping interface.
 
 ```text
 Phone browser: DeviceMotion / DeviceOrientation
@@ -12,7 +12,7 @@ Desktop browser: diagnostics, plots, mapping, MIDI controls
 OS MIDI bus / interface → DAW, synthesizer, or patch
 
 Optional input:
-HyperIMU CSV / OSC app → UDP → Node.js receiver → loopback WebSocket → desktop UI
+ZIG SIM / HyperIMU / OSC app → UDP → Node.js receiver → loopback WebSocket → desktop UI
 ```
 
 ## Browser sensors and pairing
@@ -45,6 +45,10 @@ Ordinary websites cannot create raw UDP listeners. Chrome's Direct Sockets API e
 
 The helper receives IPv4 UDP on port **2055** by default and supplies LAN interface addresses to the UI. Multiple network adapters and VPNs mean the user may need to choose the interface reachable from the phone. Loopback addresses are used only between the desktop browser and helper.
 
+ZIG SIM uses **UDP + OSC** for its guided setup. Its known motion addresses are labeled as acceleration, gravity, gyro, or quaternion components. Both `/ZIGSIM/<deviceUUID>/<sensor>` and the documented legacy `/<deviceUUID>/<sensor>` form are recognized. The original OSC address and argument index remain part of the stream identity, so two device UUIDs remain distinct. Unknown numeric arguments continue through the generic OSC path rather than being discarded or assigned a guessed sensor name. [ZIG SIM motion documentation](https://github.com/1-10/ZIGSIM_docs/blob/master/src/features/motion.md), [publisher's address-change notes](https://apps.apple.com/us/app/zig-sim/id1112909974)
+
+The ZIG SIM adapter preserves the documented units: acceleration/gravity in g, gyro in radians per second, and quaternion components without units. Quaternion X/Y/Z/W values are not Euler angles. Any suggested input bounds are editable mapping defaults, not claims about hardware limits. The guide starts with Gyro at 30 FPS, UDP/OSC, the connected receiver's LAN address/port, and iOS Local Network permission where applicable. Physical device behavior still needs verification.
+
 HyperIMU's supported path is numeric **CSV over UDP**. Its JSON mode uses TCP and is outside this receiver's supported setup. The parser can also flatten numeric JSON datagrams from other UDP senders; this is not support for HyperIMU's JSON/TCP transport. CSV streams retain original column positions: a row with a missing or nonnumeric field is rejected, rather than shifting later fields into different stream identities. Names and order cannot be inferred reliably from numbers. A phone configuration change requires users to recheck mappings; start with packet extras disabled. [HyperIMU packet documentation](https://ianovir.com/works/mobile/hyperimu/hyperimu-help/), [HIMUServer reference](https://github.com/ianovir/HIMUServer/blob/master/README.md)
 
 OSC numeric arguments become separate streams identified by address and argument position. Unsupported value types are not invented as scalar values. Bundles are decoded, but timetags do not schedule future playback: received values are treated as live input. [OSC specification](https://opensoundcontrol.stanford.edu/spec-1_0.html)
@@ -58,6 +62,14 @@ The helper's HTTP/WebSocket server binds to loopback, while the UDP socket recei
 These checks limit which web pages can attach to the helper. They do not authenticate UDP senders. Another reachable device can send packets to the UDP port, so use a trusted network and do not forward that port through a router.
 
 A Pages HTTPS page connects to a loopback WebSocket subject to browser policies. Current Chrome guidance describes permission-gated `ws://` connections to recognizable local or loopback hosts. The user initiates connection and receives an error if it is blocked. The helper's locally served interface is the fallback. [Chrome Local Network Access guidance](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access)
+
+## Receiver distribution and startup
+
+The downloadable ZIP contains the bundled Node receiver at `bridge/index.mjs`, built web assets under `dist/`, and launcher scripts. It bundles application dependencies, not Node itself: Node.js 20 or newer remains a prerequisite. Users extract the complete ZIP and launch **Start receiver.command** on macOS or **Start receiver.cmd** on Windows. The package does not require Git, npm installation, or a build on their machine.
+
+Those launchers invoke `--source zigsim --open`. The CLI accepts `browser`, `hyperimu`, `zigsim`, and `osc`; direct CLI use retains `hyperimu` as the default. The source selects the browser's guide and does not change the UDP port or disable other format parsers. Printed local and Pages links include the session token, bound HTTP port, and source in their fragments. The UDP and HTTP port flags accept `0` for an automatically assigned port; the printed destinations always use the actual bound ports.
+
+Automatic browser opening happens only with `--open`. The receiver invokes the platform URL opener with a validated, locally generated URL and does not wait for the browser to exit. If opening fails, it keeps receiving and directs the user to the printed local link. Closing the terminal or pressing Ctrl+C stops the receiver. The ZIP launchers are conveniences around this process, not a background service or an installed system daemon.
 
 ## Mapping and MIDI output
 
@@ -73,14 +85,14 @@ Browser scheduling is not hard real time. Background-tab throttling, system slee
 
 ## Deployment and verification scope
 
-`npm run build` produces `dist/`, including bundled browser dependencies. Run it before `npm start`, because the optional receiver serves that built directory. The Pages workflow tests and builds on pull requests, then deploys from `main` once the repository's Pages source is set to GitHub Actions. A build or push alone does not establish that the site is live; verify the deployment result.
+`npm run build` produces `dist/`, including bundled browser dependencies, and packages the downloadable receiver ZIP at `dist/downloads/imu-connect-receiver.zip`. Source checkouts need this build before `npm start`, because the receiver serves the built directory. ZIP users already have those assets. The Pages workflow tests and builds on pull requests, then deploys from `main` once the repository's Pages source is set to GitHub Actions. A build or push alone does not establish that the site or download is live; verify the deployment result.
 
-`npm test` covers mapping, presets, MIDI encoding, parsers, receiver behavior, and phone-message validation. The receiver integration test uses real local UDP and WebSocket sockets with generated data. The phone-message tests use mocked payloads and validate the desktop protocol boundary; they do not run the phone browser or negotiate WebRTC.
+`npm test` covers mapping, presets, MIDI encoding, parsers, receiver behavior, CLI flags and opener commands, and phone-message validation. The receiver integration test uses real local UDP and WebSocket sockets with generated data. CLI opener tests inspect commands with mocked processes and do not prove that every OS opens the browser successfully. Phone-message tests use mocked payloads and validate the desktop protocol boundary; they do not run the phone browser or negotiate WebRTC.
 
 The repository test suite also exercises the phone sender in an isolated JavaScript VM with mocked browser and connection objects. These tests cover permissions, missing readings, sending cadence, stop, background, stale input, and disconnect behavior. They provide no evidence about physical sensor behavior or cross-device connectivity.
 
 Manual browser checks verified demo graphs, editable CC mappings, a 390 px phone layout, and actual PeerJS/WebRTC pairing between two browser tabs. This validates the pairing handshake in that browser environment; physical sensor access and DAW routing remain separate checks.
 
-`npm run simulate` sends HyperIMU-style CSV to the optional receiver. The browser demo exercises visualization without sending MIDI. These are synthetic inputs, not evidence of physical device support. No browser visual-QA or real phone-to-DAW verification is claimed by this test suite. Physical sensor access, iOS permission behavior, cross-device WebRTC connectivity, virtual MIDI routing, and DAW control require separate checks.
+`npm run simulate` sends HyperIMU-style CSV to the optional receiver. The browser demo exercises visualization without sending MIDI. These are synthetic inputs, not evidence of physical device support. Physical sensor access, iOS permission behavior, cross-device WebRTC connectivity, virtual MIDI routing, and DAW control require separate checks.
 
-Validate those separately on the intended hardware and network. Check each available stream, calibrate ranges, test selected CC assignments, and confirm that stopping or disconnecting the phone disarms output. Record physical-device compatibility separately from automated test results.
+Validate those separately on the intended hardware and network. ZIG SIM's guide, recognized OSC formats, and units are based on its publisher's documentation and synthetic fixtures, not a physical ZIG SIM-to-DAW test. Check each available stream, calibrate ranges, test selected CC assignments, and confirm that stopping or disconnecting the phone disarms output. Record physical-device compatibility separately from automated test results.

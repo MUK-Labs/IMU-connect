@@ -1,12 +1,60 @@
 # IMU-connect
 
-Use your smartphone as a movement controller for a DAW or patch. Pair the phone's browser with the desktop browser, see live sensor streams, and map them to MIDI CC. The main connection needs **no phone app, receiver installation, or Ableton Live**.
+Use your smartphone as a movement controller for a DAW or patch. Send motion from **ZIG SIM**, HyperIMU, another OSC app, or the phone's browser; see live streams and map them to MIDI CC. No Ableton Live or Max device is required.
 
 ```text
+ZIG SIM / OSC app → local receiver → desktop browser → MIDI port → DAW
 Phone browser → encrypted WebRTC connection → desktop browser → MIDI port → DAW
 ```
 
-A MIDI port is still needed to reach another application. macOS includes the IAC bus; some Windows or Linux setups need a virtual MIDI routing tool. An optional local receiver supports existing HyperIMU and OSC apps.
+The **phone-browser route needs no phone app or local receiver**. Native UDP apps use a downloadable receiver; it includes the app and dependencies but still requires Node.js 20 or newer. A MIDI port is needed for either route: macOS includes the IAC bus, while some Windows or Linux setups need a virtual MIDI routing tool.
+
+## Use ZIG SIM or another native sensor app
+
+Native apps send UDP, which ordinary web pages cannot receive directly. The downloadable receiver handles that connection; setup does not require Git, npm commands, or a build.
+
+1. Install [Node.js 20 or newer](https://nodejs.org/en/download) on the computer if it is not already installed.
+2. [Download the IMU-connect receiver ZIP](https://muk-labs.github.io/IMU-connect/downloads/imu-connect-receiver.zip) and extract the whole archive. The download is published with the GitHub Pages build.
+3. Double-click **Start receiver.command** on macOS or **Start receiver.cmd** on Windows. On Linux, open a terminal in the extracted folder and run `sh ./start-receiver.sh`. The launcher starts the receiver and opens its local browser interface with ZIG SIM selected. Keep the terminal window open while using it.
+4. If the browser does not open, use the complete **local app** link printed in the terminal. Use a current desktop Chrome or Edge for Web MIDI. Click **Connect receiver** if needed.
+5. Choose the computer's Wi-Fi or Ethernet address on the same network as the phone. The interface shows the destination UDP port, normally **2055**.
+
+Keep the extracted files together: the launcher needs the bundled receiver and web interface. Stop the receiver with Ctrl+C in its terminal. The token printed in its links is private to that running session; restarting requires its new link. For another phone app, select its source in the interface.
+
+### ZIG SIM
+
+Install [ZIG SIM](https://apps.apple.com/us/app/zig-sim/id1112909974) on the phone, then:
+
+1. Put the phone and computer on the same reachable Wi-Fi network. On iOS, allow ZIG SIM's **Local Network** access when asked; if previously denied, enable it in **Settings → Privacy & Security → Local Network**. [Apple's local-network permission guide](https://support.apple.com/102229)
+2. In ZIG SIM's **Settings**, choose **OTHER APP** as Data Destination where that setting appears, **UDP** as Protocol, and **OSC** as Message Format.
+3. Set **IP Address** to the computer address displayed by the connected receiver, and **Port Number** to its displayed UDP port. Do not enter `localhost` or `127.0.0.1`: those refer to the phone itself.
+4. Choose **30 FPS** as an initial message rate. In the **Sensor** tab, enable **Gyro** first; add Acceleration, Quaternion, or Gravity after confirming reception.
+5. Open ZIG SIM's **Start** tab to begin sending. Rotate the phone slowly and inspect Gyro X, Y, and Z in IMU-connect before mapping one to a CC.
+
+The settings and supported motion commands follow the [official ZIG SIM setup guide](https://1-10.github.io/ZIGSIM_docs/tutorial.html). The chosen 30 FPS rate is a starting point, not a guaranteed delivery rate.
+
+ZIG SIM gyro values use **radians/second**; acceleration and gravity use **g**; quaternion components are unitless X/Y/Z/W values. They are not interchangeable with browser sensor units or Euler angles. IMU-connect supplies readable labels for these known OSC messages and preserves their source addresses. Suggested mapping ranges are editable gesture ranges, not sensor hardware limits. See the [official motion-data documentation](https://github.com/1-10/ZIGSIM_docs/blob/master/src/features/motion.md).
+
+### HyperIMU on Android
+
+HyperIMU's UDP output is **CSV, not OSC**. Configure it as follows:
+
+1. Start with **Accelerometer only** in the sensor list.
+2. Set the streaming protocol to **UDP**.
+3. Set **Server IP address** to the computer address displayed in IMU-connect, and **Server Port number** to its displayed UDP port, normally **2055**.
+4. Set the sampling interval to **20 ms** for an initial target of 50 samples/second.
+5. Disable **Timestamp, MAC address, Battery, GPS, and NMEA** packet extras, and leave **Prequel Packet** off. CR/LF and `#` packet endings are accepted.
+6. Enable **Stay awake** if useful, return to the main screen, and start streaming with the HyperIMU wheel.
+
+Inspect HyperIMU's Packet Preview to identify columns. Each selected sensor supplies three values in the app's sensor-list order. IMU-connect preserves column positions rather than guessing sensor identities. Changing sensors, their order, or packet extras changes what the columns mean: stop MIDI and recheck or recreate mappings afterward.
+
+HyperIMU's **JSON** option uses TCP and is not supported by this UDP receiver. See the [official HyperIMU guide](https://ianovir.com/works/mobile/hyperimu/hyperimu-help/).
+
+### Sensors2OSC or another OSC app
+
+In [Sensors2OSC](https://sensors2.org/osc/), set the receiving host to the displayed computer address and the UDP port to the displayed port, normally **2055**. Enable the required sensor switches and the master sending switch. Other standard OSC applications use the same host and port with UDP transport. Numeric arguments appear as streams identified by OSC address and argument position. OSC bundles are decoded immediately; their timetags do not schedule playback.
+
+For any native app, use the same reachable local network. Allow incoming UDP for the receiver through the computer's firewall. If routing is unreliable, temporarily turn off mobile data and disconnect VPNs. Guest-network isolation can block traffic even when both devices show the same Wi-Fi name.
 
 ## Use the browser connection
 
@@ -47,43 +95,6 @@ MIDI output starts **disabled**. Lost or stale input, a hidden desktop tab, a di
 
 Mappings are saved in this browser when local storage is available. Use **Export preset** and **Import preset** to move them between browsers or sessions. Restored and imported mappings begin disabled so you can check their sources before enabling them.
 
-## Optional: HyperIMU and OSC apps
-
-Existing phone apps that transmit UDP require a small receiver on the computer: a standard browser cannot open a UDP listening port. This is an advanced alternative to the browser connection above.
-
-Install [Node.js](https://nodejs.org/) 20 or newer, then:
-
-```sh
-git clone https://github.com/MUK-Labs/IMU-connect.git
-cd IMU-connect
-npm ci
-npm run build
-npm start
-```
-
-Keep the terminal running. Open the **local URL printed by the helper**, including its session token. The helper also prints a tokenized Pages link. Choose the relevant phone app and connect the receiver. Select the computer's Wi-Fi or Ethernet address on the same network as the phone. Do not enter `localhost` or `127.0.0.1` in the phone app: they refer to the phone itself.
-
-### HyperIMU on Android
-
-HyperIMU's UDP output is **CSV, not OSC**. Configure it as follows:
-
-1. Start with **Accelerometer only** in the sensor list.
-2. Set the streaming protocol to **UDP**.
-3. Set **Server IP address** to the computer address displayed in IMU-connect, and **Server Port number** to **2055**.
-4. Set the sampling interval to **20 ms** for an initial target of 50 samples/second.
-5. Disable **Timestamp, MAC address, Battery, GPS, and NMEA** packet extras, and leave **Prequel Packet** off. CR/LF and `#` packet endings are accepted.
-6. Enable **Stay awake** if useful, return to the main screen, and start streaming with the HyperIMU wheel.
-
-Inspect HyperIMU's Packet Preview to identify columns. Each selected sensor supplies three values in the app's sensor-list order. IMU-connect preserves column positions rather than guessing sensor identities. Changing sensors, their order, or packet extras changes what the columns mean: stop MIDI and recheck or recreate mappings afterward.
-
-HyperIMU's **JSON** option uses TCP and is not supported by this UDP receiver. See the [official HyperIMU guide](https://ianovir.com/works/mobile/hyperimu/hyperimu-help/).
-
-### Sensors2OSC or another OSC app
-
-In [Sensors2OSC](https://sensors2.org/osc/), set the receiving host to the displayed computer address and the UDP port to **2055**. Enable the required sensor switches and the master sending switch. Other standard OSC applications use the same host and port with UDP transport. Numeric arguments appear as streams identified by OSC address and argument position. OSC bundles are decoded immediately; their timetags do not schedule playback.
-
-For either app, use the same reachable local network. Allow incoming UDP for the receiver through the computer's firewall. If routing is unreliable, temporarily turn off mobile data and disconnect VPNs. Guest-network isolation can block traffic even when both devices show the same Wi-Fi name.
-
 ## Troubleshooting
 
 - **QR pairing never connects:** Keep both pages open, check internet access, try the same non-guest Wi-Fi, and recreate the pairing session. Restrictive networks may need a TURN service, which this prototype does not configure.
@@ -91,12 +102,18 @@ For either app, use the same reachable local network. Allow incoming UDP for the
 - **Motion permission denied:** Check the browser's site permissions, reload the phone page, and tap Start sensors again. The permission request must follow that user action.
 - **No MIDI output listed:** Create or enable a MIDI bus first, grant browser MIDI permission, and check browser support. Selecting an output does not enable sending by itself.
 - **DAW receives nothing:** Enable MIDI sending, verify fresh mapped streams, and enable the same input port/channel in the DAW.
-- **Optional receiver cannot connect:** Verify `npm start` is running and use the fresh tokenized URL printed by that process. If Pages cannot reach it, allow local/loopback access in browser site permissions or use the printed local URL.
-- **Optional receiver connects but no packets arrive:** Check phone destination IP, UDP port, same-network routing, firewall, VPN, and guest-network isolation. For undecodable packets, check HyperIMU UDP/CSV settings or the OSC sender's packet format.
+- **Receiver cannot connect:** Keep its launcher terminal open and use the fresh tokenized URL printed by that process. If Pages cannot reach it, allow local/loopback access in browser site permissions or use the printed local URL.
+- **Receiver connects but no packets arrive:** Check phone destination IP, UDP port, same-network routing, firewall, VPN, and guest-network isolation. For ZIG SIM, also check Local Network permission, UDP/OSC settings, enabled sensors, and the Start tab. For undecodable packets, verify the sender's format.
+- **Launcher reports Node.js missing:** Install Node.js 20 or newer, then reopen the launcher. The ZIP bundles application dependencies, not the Node runtime.
+- **Launcher does not open:** Open Terminal in the extracted folder and run `node bridge/index.mjs --open --source zigsim`. On macOS, if the system blocks downloaded software, consult [Apple's guidance](https://support.apple.com/102445).
 
 ## Development and GitHub Pages
 
+These commands are for contributors building from source; users of the receiver ZIP do not need them.
+
 ```sh
+git clone https://github.com/MUK-Labs/IMU-connect.git
+cd IMU-connect
 npm ci
 npm test       # automated checks
 npm run build  # produce the static site in dist/
@@ -104,18 +121,18 @@ npm start      # local interface and optional UDP receiver
 npm run simulate # synthetic CSV to the running receiver on UDP 2055
 ```
 
-The build bundles PeerJS and the QR-code library with the static app. Run it before `npm start` and again after changing browser source files: the receiver serves `dist/`. A pairing code generated from the local desktop interface opens the published HTTPS phone page, so that path requires the Pages deployment to exist.
+The build bundles PeerJS and the QR-code library with the static app and creates `dist/downloads/imu-connect-receiver.zip`, containing a bundled receiver, its web interface, and desktop launchers. Node.js is still required on the receiving computer. Run it before `npm start` and again after changing browser source files: the receiver serves `dist/`. A pairing code generated from the local desktop interface opens the published HTTPS phone page, so that path requires the Pages deployment to exist.
 
-Run the simulator in a second terminal and stop it with Ctrl+C. Unlike the browser-only demo, it sends real UDP input and can drive MIDI if you explicitly enable output. It does not validate phone networking or physical MIDI routing. For custom receiver ports, use `npm start -- --udp-port 2055 --http-port 8080` with your chosen values; set `UDP_PORT` to the same UDP port when running the simulator.
+Run the simulator in a second terminal and stop it with Ctrl+C. Unlike the browser-only demo, it sends real UDP input and can drive MIDI if you explicitly enable output. It does not validate phone networking or physical MIDI routing. The source CLI accepts `npm start -- --source zigsim --open` to select the ZIG SIM guide and open the local page. Supported sources are `browser`, `hyperimu` (the CLI default), `zigsim`, and `osc`. For custom ports, use `npm start -- --udp-port 2055 --http-port 8080` with your chosen values; port `0` chooses an available port. Use the actual destination printed after startup; set `UDP_PORT` to the same UDP port when running the simulator.
 
 For deployment, set **Repository Settings → Pages → Build and deployment → Source → GitHub Actions**. The workflow builds and deploys the static UI from `main`. The expected URL after a successful deployment is `https://muk-labs.github.io/IMU-connect/`; check the Actions result before treating it as live. GitHub Pages hosts the interface and phone sender, while PeerJS supplies external signaling.
 
 ## Verification scope
 
-`npm test` covers mapping/scaling, MIDI message encoding, preset validation, phone-message validation, CSV/JSON/OSC parsing, receiver access controls, and synthetic UDP-to-WebSocket delivery. Phone-message fixtures are mocked input; they do not exercise physical sensors or a cross-device WebRTC connection. The UDP integration test uses real local sockets and generated packets.
+`npm test` covers mapping/scaling, MIDI message encoding, preset validation, phone-message validation, CSV/JSON/OSC parsing, receiver access controls, CLI argument/launch handling, and synthetic UDP-to-WebSocket delivery. Phone-message fixtures are mocked input; they do not exercise physical sensors or a cross-device WebRTC connection. The UDP integration test uses real local sockets and generated packets.
 
 The test suite also exercises phone sender behavior in an isolated JavaScript VM with mocked browser and connection objects: permissions, missing readings, send rate, pause, disconnect, and stale-data handling. These code-level tests are separate from running on a physical phone.
 
 Manual browser checks verified the desktop demo, editable CC mappings, the phone layout at 390 px, and real PeerJS/WebRTC pairing between two browser tabs. That verifies the pairing handshake without claiming a cross-device sensor or DAW test.
 
-The browser demo and `npm run simulate` provide additional manual checks with simulated values. These do not establish browser UI quality, physical phone permissions, network pairing reliability, MIDI driver compatibility, or DAW control. Physical phone-to-DAW operation remains unverified; test that full route with the intended hardware and software before relying on it in performance.
+The browser demo and `npm run simulate` provide additional manual checks with simulated values. Those inputs do not establish physical phone permissions, network pairing reliability, MIDI driver compatibility, or DAW control. Physical ZIG SIM, other phone-app, and phone-browser-to-DAW operation remains unverified; test that full route with the intended hardware and software before relying on it in performance.

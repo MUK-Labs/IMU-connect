@@ -2,6 +2,7 @@ import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { packageReceiver } from './package-receiver.mjs';
 const outdir = fileURLToPath(new URL('../dist/', import.meta.url));
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir);
@@ -17,4 +18,5 @@ for (const directory of [...packages].sort()) {
   notices.push('\n' + '='.repeat(72) + '\n');
 }
 await writeFile(path.join(outdir, 'third-party-licenses.txt'), notices.join('\n'));
-console.log('Static app built in dist/');
+const receiver = await packageReceiver({rootDir:fileURLToPath(new URL('../', import.meta.url)),outdir});
+console.log(`Static app built in dist/; receiver download ${(receiver.bytes / 1024).toFixed(0)} KB.`);

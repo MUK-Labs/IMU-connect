@@ -5,16 +5,16 @@ import { validateMotion } from './protocol.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
-const state = { source: 'browser', mode: 'idle', streams: new Map(), focus: null, count: 0, rate: 0, rateSince: performance.now(), lastSample: 0, peer: null, connection: null, pendingConnections: new Set(), socket: null, pairKey: null, phoneLink: null, midi: null, output: null, armed: false, mappings: [], routeValues: new Map(), sentValues: new Map(), lastRateCount: 0, demoTimer: null, generation: 0 };
+const state = { source: 'browser', zigLastSample: 0, mode: 'idle', streams: new Map(), focus: null, count: 0, rate: 0, rateSince: performance.now(), lastSample: 0, peer: null, connection: null, pendingConnections: new Set(), socket: null, pairKey: null, phoneLink: null, midi: null, output: null, armed: false, mappings: [], routeValues: new Map(), sentValues: new Map(), lastRateCount: 0, demoTimer: null, generation: 0 };
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasFields = (value, fields) => isRecord(value) && fields.every(field => Object.hasOwn(value, field));
 const isFresh = updated => updated > 0 && Date.now() - updated >= 0 && Date.now() - updated < 2000;
 function invalidateSignals() {
-  state.lastSample = 0; state.rate = 0; state.lastRateCount = state.count; state.rateSince = performance.now();
+  state.lastSample = 0; state.zigLastSample = 0; state.rate = 0; state.lastRateCount = state.count; state.rateSince = performance.now();
   state.streams.forEach(stream => { stream.updated = 0; });
 }
 const params = new URLSearchParams(location.hash.slice(1));
-if (params.has('token')) { $('#bridge-token').value = params.get('token'); $('#bridge-port').value = params.get('bridgePort') || '8080'; state.source = 'hyperimu'; }
+if (params.has('token')) { $('#bridge-token').value = params.get('token'); $('#bridge-port').value = params.get('bridgePort') || '8080'; state.source = ['browser','hyperimu','zigsim','osc'].includes(params.get('source')) ? params.get('source') : 'hyperimu'; }
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 try { const stored = localStorage.getItem('imu-connect:mappings'); if (stored) state.mappings = parsePreset(stored); } catch { /* Invalid/disabled local storage is nonessential. */ }
 
@@ -61,14 +61,60 @@ function clearSignals() {
   state.streams.clear(); state.focus = null; state.count = 0; invalidateSignals();
   renderStreams(); updateStats(); drawPlot();
 }
+function updateReceiverUI() {
+  const ready = state.mode === 'bridge' && state.socket?.readyState === WebSocket.OPEN;
+  $('#receiver-ready').hidden = !ready;
+  $('#receiver-install').hidden = ready;
+  $('#copy-ip').disabled = !ready || !$('#ip-select').value;
+  if (!ready) {
+    $('#ip-select').disabled = true;
+    $('#ip-select').replaceChildren(new Option('Start receiver to detect IP', ''));
+  }
+  const live = ready && isFresh(state.zigLastSample);
+  $('#zig-reception').classList.toggle('live', live);
+  $('#zig-reception').textContent = !ready ? 'Waiting for the receiver. Your sensor names will appear automatically.'
+    : live ? 'ZIG SIM is sending motion. Open the signal monitor to choose a sensor.'
+      : isFresh(state.lastSample) ? 'Data is arriving, but no recognized ZIG SIM motion stream yet. Select Gyro and use OSC format.'
+        : 'Receiver ready. Open ZIG SIM’s Start tab and rotate your phone.';
+}
+function updateLauncher() {
+  const descriptions = {
+    mac: 'Double-click Start receiver.command in the extracted folder.',
+    windows: 'Double-click Start receiver.cmd in the extracted folder.',
+    linux: 'In the extracted folder, open a terminal and run: sh start-receiver.sh',
+  };
+  $('#launcher-instruction').textContent = descriptions[$('#receiver-os').value] || descriptions.mac;
+}
+const platform = navigator.userAgentData?.platform || navigator.platform || '';
+$('#receiver-os').value = /win/i.test(platform) ? 'windows' : /linux/i.test(platform) ? 'linux' : 'mac';
+$('#receiver-os').addEventListener('change', updateLauncher);
+updateLauncher();
+async function copySetting(value, button, label) {
+  try { await navigator.clipboard.writeText(value); button.textContent = 'Copied'; setTimeout(() => { button.textContent = label; }, 1800); }
+  catch { notice('Clipboard access is unavailable. Select and copy the displayed value.'); }
+}
+$('#copy-command').addEventListener('click', () => copySetting($('#receiver-command').textContent, $('#copy-command'), 'Copy command'));
+$('#copy-ip').addEventListener('click', () => { if ($('#ip-select').value) copySetting($('#ip-select').value, $('#copy-ip'), 'Copy IP address'); });
+$('#ip-select').addEventListener('change', updateReceiverUI);
 function selectSource(source) {
-  if (source !== state.source) { disconnect(); clearSignals(); notice(''); }
+  if (!['browser','hyperimu','zigsim','osc'].includes(source)) return;
+  if (source !== state.source) {
+    if (source !== 'browser' && state.source !== 'browser' && state.mode === 'bridge') disarm();
+    else disconnect();
+    clearSignals(); notice('');
+  }
   state.source = source;
   $$('.source-card').forEach(card => { const selected = card.dataset.source === source; card.classList.toggle('selected', selected); card.setAttribute('aria-pressed', String(selected)); card.querySelector('.card-footer b').textContent = selected ? 'Selected' : 'Choose'; });
   $('#browser-setup').hidden = source !== 'browser'; $('#bridge-setup').hidden = source === 'browser';
   $('#hyper-guide').hidden = source !== 'hyperimu'; $('#osc-guide').hidden = source !== 'osc';
-  $('#app-guide-title').textContent = source === 'hyperimu' ? 'Configure HyperIMU' : 'Configure your OSC app';
-  $('#connect-lead').textContent = source === 'browser' ? 'A phone, a browser, and a little movement.' : 'Use your existing app with the optional local UDP receiver.';
+  for (const id of ['#zig-install','#zig-guide','#zig-format','#zig-rate']) $(id).hidden = source !== 'zigsim';
+  if (source === 'zigsim') QRCode.toCanvas($('#zig-store-qr'), 'https://apps.apple.com/app/id1112909974', {width:156,margin:2,color:{dark:'#153e35',light:'#ffffff'}}).catch(() => { $('#zig-store-qr').hidden = true; });
+  $('#app-guide-title').textContent = source === 'zigsim' ? 'Set up ZIG SIM' : source === 'hyperimu' ? 'Configure HyperIMU' : 'Configure your OSC app';
+  $('#connect-title').textContent = source === 'zigsim' ? 'Connect ZIG SIM' : source === 'browser' ? 'Meet your new instrument.' : 'Connect your sensor app';
+  $('#app-settings-intro').textContent = source === 'zigsim' ? 'Open ZIG SIM’s Settings tab and enter these values.' : 'Copy these values into your phone app.';
+  $('#receiver-command').textContent = `node bridge/index.mjs --open --source ${source === 'browser' ? 'zigsim' : source}`;
+  $('#connect-lead').textContent = source === 'browser' ? 'A phone, a browser, and a little movement.' : source === 'zigsim' ? 'Install the free iOS app, start the receiver, then copy your connection settings.' : 'Use your existing app with the local UDP receiver.';
+  updateReceiverUI();
 }
 $$('[data-source]').forEach(button => button.addEventListener('click', () => selectSource(button.dataset.source)));
 selectSource(state.source);
@@ -78,8 +124,8 @@ function updateConnection() {
   const labels = { idle: 'No source connected', pairing: 'Ready to pair', phone: fresh ? 'Phone · receiving' : 'Phone · waiting for motion', bridge: fresh ? 'UDP · receiving' : 'Receiver · waiting for data', demo: 'Demo · simulated signals' };
   $('#connection-badge').textContent = labels[state.mode];
   $('#connection-badge').className = 'badge' + (state.mode === 'demo' ? ' demo' : fresh && ['phone','bridge'].includes(state.mode) ? ' live' : '');
-  $('#stat-source').textContent = { idle:'Not connected', pairing:'Waiting for phone', phone:'Phone browser', bridge:state.source === 'hyperimu' ? 'HyperIMU / UDP' : 'OSC / UDP', demo:'Simulated demo' }[state.mode];
-  updateArm();
+  $('#stat-source').textContent = { idle:'Not connected', pairing:'Waiting for phone', phone:'Phone browser', bridge:state.source === 'zigsim' ? 'ZIG SIM / OSC' : state.source === 'hyperimu' ? 'HyperIMU / UDP' : 'OSC / UDP', demo:'Simulated demo' }[state.mode];
+  updateArm(); updateReceiverUI();
 }
 function acceptSamples(values, source) {
   if (!Array.isArray(values) || !values.length || values.length > 256) return false;
@@ -94,6 +140,7 @@ function acceptSamples(values, source) {
   for (const sample of values) {
     if (!state.streams.has(sample.id) && state.streams.size >= 256) continue;
     const stream = state.streams.get(sample.id) || { id:sample.id, label:sample.label, source, value:0, min:Infinity, max:-Infinity, history:[] };
+    if (isRecord(sample.range) && Number.isFinite(sample.range.min) && Number.isFinite(sample.range.max) && sample.range.min < sample.range.max) stream.range = {min:sample.range.min,max:sample.range.max};
     stream.value = sample.value; stream.min = Math.min(stream.min, sample.value); stream.max = Math.max(stream.max, sample.value); stream.updated = now;
     stream.history.push({ time:now, value:sample.value });
     if (stream.history.length > 500) stream.history.splice(0, stream.history.length - 500);
@@ -103,6 +150,7 @@ function acceptSamples(values, source) {
   }
   if (!accepted) return false;
   state.lastSample = now; state.count++;
+  if (values.some(sample => sample.label.startsWith('ZIG SIM · '))) state.zigLastSample = now;
   $('#setup-status').textContent = state.mode === 'demo' ? 'Simulated values arriving. Demo never sends MIDI.' : 'Sensor values are arriving. Open the signal monitor.';
   return true;
 }
@@ -177,14 +225,14 @@ $('#copy-link').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(state.phoneLink); $('#copy-link').textContent = 'Link copied'; setTimeout(() => $('#copy-link').textContent = 'Copy phone link', 2000); }
   catch { notice('Clipboard access is unavailable. Scan the QR code with your phone camera.'); }
 });
-$('#bridge-connect').addEventListener('click', () => {
+function connectReceiver() {
   const token = $('#bridge-token').value.trim(), port = Number($('#bridge-port').value);
   if (!token || !Number.isInteger(port) || port < 1 || port > 65535) return notice('Enter the receiver’s session token and a port from 1 to 65535.');
   disconnect(); clearSignals(); notice('');
   const generation = state.generation;
   let socket;
   try { socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`); }
-  catch { return notice('The browser blocked the local connection. Open the local link printed by npm start.'); }
+  catch { return notice('The browser blocked the local connection. Open the local link printed by the receiver.'); }
   state.socket = socket;
   let receivedHello = false;
   $('#setup-status').textContent = 'Connecting to the local receiver…';
@@ -201,7 +249,8 @@ $('#bridge-connect').addEventListener('click', () => {
       state.mode = 'bridge'; $('#udp-port').textContent = data.udpPort;
       $('#ip-select').replaceChildren();
       for (const entry of data.addresses || []) { const option = new Option(`${entry.address} (${entry.name})`, entry.address); $('#ip-select').add(option); }
-      if (!$('#ip-select').options.length) $('#ip-select').add(new Option('No LAN IPv4 address found'));
+      if (!$('#ip-select').options.length) $('#ip-select').add(new Option('No LAN IPv4 address found', ''));
+      $('#ip-select').disabled = data.addresses.length === 0;
       $('#diag-transport').textContent = `Local WebSocket · UDP port ${data.udpPort}`;
       $('#setup-status').textContent = 'Receiver connected. Set the destination in your phone app.';
       updateConnection();
@@ -215,9 +264,10 @@ $('#bridge-connect').addEventListener('click', () => {
       $('#diag-detail').textContent = data.lastError || `UDP receiver ready. ${data.droppedPackets} packets dropped.`;
     }
   });
-  socket.addEventListener('close', () => { if (state.socket === socket) { state.socket = null; state.mode = 'idle'; disarm('Receiver disconnected. MIDI output stopped.'); invalidateSignals(); updateStats(); $('#setup-status').textContent = 'Receiver disconnected. Check npm start and reconnect.'; } });
+  socket.addEventListener('close', () => { if (state.socket === socket) { state.socket = null; state.mode = 'idle'; disarm('Receiver disconnected. MIDI output stopped.'); invalidateSignals(); updateStats(); $('#setup-status').textContent = 'Receiver disconnected. Reopen the receiver launcher to reconnect.'; } });
   socket.addEventListener('error', () => { if (state.socket === socket) { disarm(); invalidateSignals(); state.mode = 'idle'; updateStats(); socket.close(); notice('Could not reach the receiver. Check its token and port, allow local-network access, or use its printed localhost link.'); } });
-});
+}
+$('#bridge-connect').addEventListener('click', connectReceiver);
 
 $('#demo').addEventListener('click', () => {
   if (state.mode === 'demo') { disconnect(); clearSignals(); notice(''); return; }
@@ -284,6 +334,7 @@ function updateStats() {
 
 function persist() { try { localStorage.setItem('imu-connect:mappings', exportPreset(state.mappings)); } catch { /* Storage may be disabled. */ } }
 function suggestedRange(stream) {
+  if (stream.range && Number.isFinite(stream.range.min) && Number.isFinite(stream.range.max) && stream.range.min < stream.range.max) return [stream.range.min, stream.range.max];
   if (stream.id.includes('orientation.alpha')) return [0,360];
   if (stream.id.includes('orientation')) return [-180,180];
   if (stream.id.includes('rotationRate')) return [-90,90];
@@ -375,4 +426,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)disarm('MID
 window.addEventListener('pagehide',()=>disconnect());
 window.addEventListener('resize',drawPlot);
 renderMappings();updateStats();
-if(params.has('token'))navigate('connect');
+if(params.has('token')) {
+  navigate('connect');
+  if (['localhost','127.0.0.1'].includes(location.hostname) && String(location.port || '80') === $('#bridge-port').value && state.source !== 'browser') connectReceiver();
+}

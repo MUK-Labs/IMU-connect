@@ -1,4 +1,6 @@
 /** Bounded parsers for UDP sensor packets. No network or browser state lives here. */
+import { describeZigSim } from './zigsim.mjs';
+
 const MAX_BYTES = 65_507;
 const MAX_STREAMS = 256;
 const MAX_SAMPLES = 128;
@@ -116,6 +118,7 @@ function parseOsc(buffer, sender) {
     if (samples.length >= MAX_SAMPLES) throw new PacketError('OSC has too many messages.');
     const tags = readString();
     if (!tags.startsWith(',') || tags.length > 513) throw new PacketError('OSC type tags are missing or too long.');
+    const descriptions = describeZigSim(address, tags);
     const streams = [];
     let index = 0;
     let arrayDepth = 0;
@@ -154,8 +157,9 @@ function parseOsc(buffer, sender) {
         if (++totalStreams > MAX_STREAMS) throw new PacketError('OSC has too many numeric arguments.');
         streams.push({
           id: `${sender}|osc|${encodeURIComponent(address)}|${index}`,
-          label: `${address} · argument ${index + 1}`,
+          label: descriptions?.[index]?.label ?? `${address} · argument ${index + 1}`,
           value: finite(value),
+          ...(descriptions?.[index] ? { range: descriptions[index].range } : {}),
         });
       }
       index++;
