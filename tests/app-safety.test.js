@@ -31,12 +31,12 @@ function workspace(options = {}) {
     return elements.get(selector);
   };
   class Connection extends EventEmitter {
-    constructor() { super(); this.open = true; this.sent = []; }
+    constructor(open = true) { super(); this.open = open; this.sent = []; this.closeCalls = 0; }
     send(data) { if (!this.open) throw new Error('Closed'); this.sent.push(data); }
-    close() { if (this.open) { this.open = false; this.emit('close'); } }
+    close() { this.closeCalls++; if (this.open) { this.open = false; this.emit('close'); } }
   }
   class Peer extends EventEmitter {
-    constructor() { super(); peers.push(this); }
+    constructor(id, options) { super(); this.id = id; this.options = options; peers.push(this); }
     destroy() { this.destroyed = true; }
   }
   class Socket extends EventEmitter {
@@ -61,7 +61,7 @@ function workspace(options = {}) {
     Option: class extends Element { constructor(text, value = '') { super('option'); this.textContent = text; this.value = value; } },
     setInterval(callback, ms) { const timer = { callback, ms, active: true }; intervals.push(timer); return timer; },
     clearInterval(timer) { if (timer) timer.active = false; },
-    setTimeout(callback, ms) { const timer = { callback, ms, active: true }; timeouts.push(timer); return timer; },
+    setTimeout(callback, ms) { const timer = { callback, ms, at: time + ms, active: true }; timeouts.push(timer); return timer; },
     clearTimeout(timer) { if (timer) timer.active = false; },
   });
   vm.runInContext(source + '\nglobalThis.hooks = {state, acceptSamples, renderStreams, clearSignals, disconnect, armProblem, selectSource};', context);
@@ -69,20 +69,84 @@ function workspace(options = {}) {
   const sentMidi = [];
   hooks.state.output = { id: 'midi', state: 'connected', send: bytes => sentMidi.push(bytes) };
   function route(streamId) { hooks.state.mappings = [mapping.normalizeMapping({ id: 'route', streamId, label: 'Gesture', min: -1, max: 1, channel: 1, cc: 20, enabled: true })]; }
-  async function pair() {
+  async function offer(open = false) {
     await element('#pair').fire('click');
-    const peer = peers.at(-1), connection = new Connection();
+    const peer = peers.at(-1), connection = new Connection(open);
+    peer.emit('open', peer.id);
+    await Promise.resolve();
     peer.emit('connection', connection);
+    return { peer, connection };
+  }
+  async function pair() {
+    const { peer, connection } = await offer(true);
     connection.emit('data', { type: 'hello', version: 1, key: hooks.state.pairKey });
     return { peer, connection };
   }
   return {
-    ...hooks, element, pair, Connection, sentMidi, sockets, route, timeouts, replacedUrls,
+    ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls,
     advance(ms) { time += ms; },
+    elapse(ms) {
+      const target = time + ms;
+      for (;;) {
+        const next = timeouts.filter(timer => timer.active && timer.at <= target).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        time = next.at; next.active = false; next.callback();
+      }
+      time = target;
+    },
     tick(ms) { intervals.filter(timer => timer.active && timer.ms === ms).forEach(timer => timer.callback()); },
   };
 }
 const motion = value => ({ type: 'motion', timestamp: 1000, values: [{ id: 'acceleration.x', label: 'Acceleration X', value }] });
+
+test('slow ICE negotiation gets its own deadline before the pairing handshake starts', async () => {
+  const app = workspace(), { peer, connection } = await app.offer();
+  assert.equal(Object.hasOwn(peer.options, 'config'), false, 'keep PeerJS default TURN fallback');
+  app.elapse(7000);
+  assert.equal(connection.closeCalls, 0);
+  assert.equal(app.state.pendingConnections.size, 1);
+  assert.match(app.element('#pair-status').textContent, /Establishing/);
+  app.elapse(21000);
+  connection.open = true; connection.emit('open');
+  app.elapse(9000);
+  assert.equal(connection.closeCalls, 0);
+  connection.emit('data', { type: 'hello', version: 1, key: app.state.pairKey });
+  assert.equal(app.state.connection, connection);
+  assert.equal(connection.sent[0].type, 'accepted');
+  app.elapse(40000);
+  assert.equal(connection.closeCalls, 0, 'successful authentication clears both deadlines');
+});
+
+test('a timed-out connection cannot authenticate through late open or data events', async () => {
+  const app = workspace(), { connection } = await app.offer();
+  app.elapse(30000);
+  assert.equal(connection.closeCalls, 1);
+  assert.equal(app.state.pendingConnections.size, 0);
+  assert.match(app.element('#pair-status').textContent, /timed out/);
+  connection.open = true; connection.emit('open');
+  connection.emit('data', { type: 'hello', version: 1, key: app.state.pairKey });
+  assert.equal(app.state.connection, null);
+  assert.equal(connection.sent.length, 0);
+  assert.equal(app.state.armed, false);
+});
+
+test('the ten-second hello deadline starts only after the data channel opens', async () => {
+  const app = workspace(), { connection } = await app.offer();
+  app.elapse(14000);
+  assert.equal(connection.closeCalls, 0);
+  connection.open = true; connection.emit('open');
+  assert.match(app.element('#pair-status').textContent, /Confirming/);
+  app.elapse(9999);
+  assert.equal(connection.closeCalls, 0);
+  app.elapse(1);
+  assert.equal(connection.closeCalls, 1);
+  assert.equal(app.state.pendingConnections.size, 0);
+  assert.match(app.element('#pair-status').textContent, /did not confirm/);
+  connection.open = true;
+  connection.emit('data', { type: 'hello', version: 1, key: app.state.pairKey });
+  assert.equal(app.state.connection, null);
+  assert.equal(connection.sent.length, 0);
+});
 
 test('MIDI needs explicit arming, suppresses repeated values, and invalid data cannot keep it alive', async () => {
   const app = workspace(), { connection } = await app.pair();

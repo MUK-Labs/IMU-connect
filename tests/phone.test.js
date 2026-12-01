@@ -28,7 +28,7 @@ class PeerEmitter {
   emit(name, event) { for (const callback of this.handlers.get(name) ?? []) callback(event); }
 }
 
-function createPhone({ permissions = 'granted' } = {}) {
+function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&key=session-test-key', historyThrows = false, connectThrows = false } = {}) {
   const elements = new Map();
   const sent = [];
   const permissionCalls = [];
@@ -39,6 +39,8 @@ function createPhone({ permissions = 'granted' } = {}) {
   let peer;
   let connection;
   let replacedUrl;
+  const peers = [];
+  const connections = [];
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTargetStub(), {
       textContent: '', dataset: {}, style: {}, disabled: false, hidden: false,
@@ -66,47 +68,75 @@ function createPhone({ permissions = 'granted' } = {}) {
     };
   }
   class PeerStub extends PeerEmitter {
-    constructor() { super(); peer = this; }
+    constructor() { super(); peer = this; peers.push(this); this.connections = []; }
     connect() {
+      if (connectThrows) throw new Error('Simulated peer.connect failure');
       connection = Object.assign(new PeerEmitter(), {
-        open: true,
+        open: false,
+        closed: false,
         bufferSize: 0,
         dataChannel: { bufferedAmount: 0 },
+        peerConnection: Object.assign(new EventTargetStub(), { iceConnectionState: 'new', connectionState: 'new' }),
         send: data => sent.push(data),
-        close() { this.open = false; },
+        close() { if (this.closed) return; this.closed = true; this.open = false; this.emit('close'); },
       });
+      this.connections.push(connection); connections.push(connection);
       return connection;
     }
-    destroy() {}
+    destroy() { this.destroyed = true; for (const active of this.connections) active.close(); }
   }
   const context = vm.createContext({
     Peer: PeerStub, document, window, navigator: {}, URLSearchParams, Date,
-    location: { hash: '#receiver=desktop-test&key=session-test-key', pathname: '/phone.html', search: '' },
-    history: { replaceState(_state, _unused, url) { replacedUrl = url; } },
+    location: { hash, pathname: '/phone.html', search: '' },
+    history: { replaceState(_state, _unused, url) { if (historyThrows) throw new Error('Simulated history SecurityError'); replacedUrl = url; } },
     performance: { now: () => now },
-    setTimeout: callback => { timers.set(++timerId, { callback, interval: false }); return timerId; },
+    setTimeout: (callback, delay = 0) => { timers.set(++timerId, { callback, interval: false, delay, due: now + delay }); return timerId; },
     clearTimeout: id => timers.delete(id),
-    setInterval: callback => { timers.set(++timerId, { callback, interval: true }); return timerId; },
+    setInterval: (callback, delay = 0) => { timers.set(++timerId, { callback, interval: true, delay, due: now + delay }); return timerId; },
     clearInterval: id => timers.delete(id),
   });
   vm.runInContext(senderSource, context, { filename: 'phone.js' });
+  function tick(time) {
+    assert.ok(time >= now, 'fake clock cannot move backwards');
+    // One-shot callbacks run at their due time, including callbacks scheduled by
+    // earlier timers. Intervals run once on each explicit tick, like a delayed
+    // browser timer; sensor tests intentionally exercise stale buffered samples.
+    let safety = 0;
+    while (true) {
+      const next = [...timers.entries()].filter(([, timer]) => !timer.interval && timer.due <= time).sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next) break;
+      if (++safety > 1000) throw new Error('Timer loop did not settle.');
+      const [id, timer] = next; now = timer.due; timers.delete(id); timer.callback();
+    }
+    now = time;
+    for (const [id, timer] of [...timers.entries()]) {
+      if (timer.interval && timer.due <= now && timers.has(id)) { timer.due = now + timer.delay; timer.callback(); }
+    }
+  }
   return {
-    element, window, document, sent, permissionCalls, pendingPermissions,
+    element, window, document, sent, permissionCalls, pendingPermissions, peers, connections,
+    get peer() { return peer; },
     get connection() { return connection; },
     get replacedUrl() { return replacedUrl; },
     get intervalCount() { return [...timers.values()].filter(timer => timer.interval).length; },
     pair() {
       peer.emit('open');
+      connection.open = true;
       connection.emit('open');
       connection.emit('data', { type: 'accepted' });
     },
+    openService(target = peer) { target.emit('open'); },
+    openChannel(target = connection) { target.open = true; target.emit('open'); },
+    accept(target = connection) { target.emit('data', { type: 'accepted' }); },
+    retry() { return element('pair-again').dispatch('click')[0]; },
+    peerError(type, target = peer) { target.emit('error', { type }); },
+    closeChannel(target = connection) { target.close(); },
+    setConnectThrows(value) { connectThrows = value; },
     clickStart() { return element('start-sensors').dispatch('click')[0]; },
     motion(event) { window.dispatch('devicemotion', event); },
     orientation(event) { window.dispatch('deviceorientation', event); },
-    tick(time) {
-      now = time;
-      for (const timer of [...timers.values()]) if (timer.interval) timer.callback();
-    },
+    tick,
+    advance(milliseconds) { tick(now + milliseconds); },
     setVisibility(state) { document.visibilityState = state; document.dispatch('visibilitychange'); },
     packets() { return sent.filter(message => message.type === 'motion'); },
   };
@@ -233,4 +263,110 @@ test('permission resolution after the computer disconnects does not start sensor
   assert.equal(phone.window.count('deviceorientation'), 0);
   assert.equal(phone.intervalCount, 0);
   assert.equal(phone.element('start-sensors').disabled, true);
+});
+
+test('a pairing service that never opens fails after 15 seconds and offers retry', () => {
+  const phone = createPhone();
+  assert.match(phone.element('pairing-detail').textContent, /pairing service/i);
+  phone.advance(14_999);
+  assert.equal(phone.element('pair-again').hidden, true);
+  assert.equal(phone.element('start-sensors').disabled, true);
+  phone.advance(1);
+  assert.equal(phone.element('pair-again').hidden, false);
+  assert.match(`${phone.element('sender-title').textContent} ${phone.element('status-message').textContent}`, /pairing service/i);
+  assert.equal(phone.peer.destroyed, true);
+  assert.equal(phone.permissionCalls.length, 0);
+});
+
+test('the direct network connection gets its own 30-second timeout after signaling opens', () => {
+  const phone = createPhone();
+  phone.advance(5000);
+  phone.openService();
+  assert.match(phone.element('pairing-detail').textContent, /network/i);
+  assert.equal(phone.connection.open, false);
+  phone.advance(29_999);
+  assert.equal(phone.element('pair-again').hidden, true, 'the earlier service timeout must be cleared');
+  phone.advance(1);
+  assert.equal(phone.element('pair-again').hidden, false);
+  assert.match(`${phone.element('sender-title').textContent} ${phone.element('status-message').textContent}`, /network/i);
+  assert.equal(phone.element('start-sensors').disabled, true);
+  assert.equal(phone.connection.closed, true);
+  assert.equal(phone.permissionCalls.length, 0);
+});
+
+test('an open data channel cannot enable sensors until its session is confirmed within 10 seconds', async () => {
+  const phone = createPhone();
+  phone.advance(1000); phone.openService();
+  phone.advance(2500); phone.openChannel();
+  assert.match(phone.element('pairing-detail').textContent, /confirm/i);
+  assert.equal(phone.sent.at(-1).type, 'hello');
+  assert.equal(phone.element('start-sensors').disabled, true);
+  await phone.clickStart();
+  assert.equal(phone.permissionCalls.length, 0);
+  phone.advance(9999);
+  assert.equal(phone.element('pair-again').hidden, true);
+  phone.advance(1);
+  assert.equal(phone.element('pair-again').hidden, false);
+  assert.match(`${phone.element('sender-title').textContent} ${phone.element('status-message').textContent}`, /confirm/i);
+  assert.equal(phone.element('start-sensors').disabled, true);
+});
+
+test('missing pairing fragments show rescan guidance without contacting the service', () => {
+  const phone = createPhone({ hash: '' });
+  assert.equal(phone.peers.length, 0);
+  assert.match(phone.element('sender-title').textContent, /scan/i);
+  assert.equal(phone.element('start-sensors').disabled, true);
+  assert.equal(phone.permissionCalls.length, 0);
+  phone.advance(60_000);
+  assert.match(phone.element('sender-title').textContent, /scan/i);
+});
+
+test('a blocked history.replaceState does not prevent pairing startup or completion', () => {
+  const phone = createPhone({ historyThrows: true });
+  assert.match(phone.element('pairing-detail').textContent, /pairing service/i);
+  assert.equal(phone.peers.length, 1);
+  phone.pair();
+  assert.equal(phone.element('start-sensors').disabled, false);
+  assert.equal(phone.permissionCalls.length, 0);
+});
+
+test('peer.connect exceptions from asynchronous open events become a visible recoverable failure', () => {
+  const phone = createPhone({ connectThrows: true });
+  assert.doesNotThrow(() => phone.openService());
+  assert.equal(phone.element('pair-again').hidden, false);
+  assert.equal(phone.element('start-sensors').disabled, true);
+  assert.match(`${phone.element('sender-title').textContent} ${phone.element('status-message').textContent}`, /could not|failed|unable/i);
+  assert.equal(phone.connections.length, 0);
+  phone.setConnectThrows(false); phone.retry(); phone.pair();
+  assert.equal(phone.element('start-sensors').disabled, false);
+});
+
+test('late acceptance and close events from an expired attempt cannot change the retry session', () => {
+  const phone = createPhone();
+  phone.openService(); phone.openChannel();
+  const oldConnection = phone.connection;
+  phone.advance(10_000);
+  assert.equal(phone.element('pair-again').hidden, false);
+  phone.retry();
+  phone.accept(oldConnection);
+  assert.equal(phone.element('start-sensors').disabled, true);
+  assert.match(phone.element('pairing-detail').textContent, /pairing service/i);
+  phone.openService(); phone.openChannel(); phone.accept();
+  assert.equal(phone.element('start-sensors').disabled, false);
+  oldConnection.emit('close'); oldConnection.emit('data', { type: 'accepted' });
+  assert.equal(phone.element('start-sensors').disabled, false);
+  assert.equal(phone.element('pair-again').hidden, true);
+});
+
+test('signaling errors offer retry before acceptance but do not kill an established direct channel', () => {
+  const pending = createPhone();
+  pending.peerError('network');
+  assert.equal(pending.element('pair-again').hidden, false);
+  assert.equal(pending.element('start-sensors').disabled, true);
+  assert.equal(pending.permissionCalls.length, 0);
+  const connected = createPhone();
+  connected.pair(); connected.peerError('network');
+  assert.equal(connected.element('start-sensors').disabled, false);
+  assert.equal(connected.element('pair-again').hidden, true);
+  assert.equal(connected.connection.open, true);
 });

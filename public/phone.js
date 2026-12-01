@@ -5,13 +5,14 @@ const ui = {
   connection: $('connection-badge'), sensor: $('sensor-badge'), title: $('sender-title'),
   message: $('status-message'), start: $('start-sensors'), pair: $('pair-again'),
   permissions: $('permission-note'), count: $('stream-count'), rate: $('send-rate'),
-  wake: $('wake-note'), glyph: $('phone-glyph'),
+  wake: $('wake-note'), glyph: $('phone-glyph'), detail: $('pairing-detail'),
 };
 const params = new URLSearchParams(location.hash.slice(1));
 const receiver = params.get('receiver');
 const key = params.get('key');
 // The pairing secret is session-only. Refreshing this page requires a fresh scan.
-if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+try { if (location.hash) history.replaceState(null, '', location.pathname + location.search); }
+catch { /* Some embedded browsers restrict history; pairing can still continue. */ }
 
 let peer = null;
 let connection = null;
@@ -30,6 +31,7 @@ let latest = new Map();
 let dirty = false;
 let hasSent = false;
 let permissionSummary = '';
+let pairingStage = 'Phone app loaded';
 
 function setStatus(title, message) {
   ui.title.textContent = title;
@@ -97,8 +99,18 @@ function pairingFailed(title, message, attempt) {
   generation++;
   destroyPairing();
   connectionStatus('Not connected', 'error');
+  ui.detail.textContent = `${pairingStage} — ${title}`;
   ui.pair.hidden = false;
   setStatus(title, message);
+}
+
+function pairingStep(stage, title, message, timeoutMessage, timeoutMs, attempt) {
+  clearTimeout(pairingTimer);
+  pairingStage = stage;
+  ui.detail.textContent = stage;
+  connectionStatus('Connecting', 'waiting');
+  setStatus(title, message);
+  pairingTimer = setTimeout(() => pairingFailed('Connection timed out', timeoutMessage, attempt), timeoutMs);
 }
 
 function pair() {
@@ -108,64 +120,92 @@ function pair() {
   ui.start.disabled = true;
   if (!receiver || !key || receiver.length > 256 || key.length > 512 || !/^[a-zA-Z0-9_-]+$/.test(receiver)) {
     connectionStatus('Not paired', 'waiting');
+    ui.detail.textContent = 'Pairing link missing or incomplete';
     setStatus('Scan your computer’s QR code', 'Open IMU Connect on your computer and scan its current pairing code with this phone.');
     ui.permissions.textContent = 'Pairing links are temporary. If this page was refreshed, scan the code again.';
     return;
   }
   if (!window.isSecureContext) {
     connectionStatus('HTTPS needed', 'error');
+    ui.detail.textContent = 'Browser check: a secure page is required';
     setStatus('Open the secure pairing link', 'Phone sensors need HTTPS. Scan the QR code from the published IMU Connect workspace.');
     return;
   }
   if (!('RTCPeerConnection' in window)) {
     connectionStatus('Browser unsupported', 'error');
-    setStatus('Try your phone’s full browser', 'This browser cannot make the connection. Open the pairing link in Safari on iPhone or Chrome on Android.');
+    ui.detail.textContent = 'Browser check: WebRTC is unavailable';
+    setStatus('Try your phone’s full browser', 'This browser cannot make the connection. Open the complete pairing link in Safari on iPhone or Chrome on Android.');
     return;
   }
-  connectionStatus('Connecting', 'waiting');
-  setStatus('Connecting to your computer', 'Keep the desktop workspace open while your phone pairs.');
-  ui.permissions.textContent = 'You choose when sensor access starts. Camera and microphone access are not needed.';
-  pairingTimer = setTimeout(() => pairingFailed('The connection is taking too long', 'Keep both devices on the same Wi-Fi network, then try Pair again. If needed, scan a fresh code from the computer.', attempt), 20000);
+  ui.permissions.textContent = 'Start sensors becomes available once the computer connects. Some browsers allow motion without showing a permission popup.';
+  pairingStep('1 / 3 · Contacting pairing service', 'Finding the pairing service',
+    'Both devices need internet for this step. Keep the computer’s workspace open.',
+    'The pairing service did not respond. Check internet access on this phone, then tap Pair again. If needed, open the complete link in Chrome on Android or Safari on iPhone.', 15000, attempt);
   try {
-    peer = new Peer(undefined, { debug: 0, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } });
+    // The pinned PeerJS version supplies STUN plus public TURN relay fallback.
+    peer = new Peer(undefined, { debug: 0 });
     peer.on('open', () => {
-      if (attempt !== generation || !peer) return;
-      connection = peer.connect(receiver, { reliable: false, serialization: 'json', metadata: { app: 'imu-connect', version: 1 } });
+      if (attempt !== generation || !peer || connection) return;
+      pairingStep('2 / 3 · Finding a network route', 'Connecting to your computer',
+        'Trying a direct connection and an encrypted relay when needed. Keep both pages visible.',
+        'No network route to the computer was established. Check that both pages are open, use the same Wi-Fi, and try Pair again. Guest Wi-Fi or a VPN can block this connection.', 30000, attempt);
+      try {
+        connection = peer.connect(receiver, { reliable: false, serialization: 'json', metadata: { app: 'imu-connect', version: 1 } });
+        if (!connection) throw new Error('No data connection');
+      } catch {
+        pairingFailed('This browser could not connect', 'The network connection could not start. Open the complete pairing link in Chrome on Android or Safari on iPhone, then try again.', attempt);
+        return;
+      }
       const current = connection;
       current.on('open', () => {
-        if (attempt !== generation || current !== connection) return;
+        if (attempt !== generation || current !== connection || accepted) return;
+        pairingStep('3 / 3 · Confirming session', 'Confirming your pairing code',
+          'The network connection is open. Waiting for the computer to confirm this session.',
+          'The computer did not confirm this session. Create a fresh pairing code on the computer and scan it again.', 10000, attempt);
         try { current.send({ type: 'hello', key, version: 1, name: 'Phone browser' }); }
         catch { pairingFailed('Could not complete pairing', 'Try Pair again, or scan a fresh code from the computer.', attempt); }
       });
       current.on('data', data => {
-        if (attempt !== generation || current !== connection || !data || typeof data !== 'object') return;
+        if (attempt !== generation || current !== connection || !current.open || !data || typeof data !== 'object') return;
         if (data.type === 'accepted') {
           if (accepted) return;
           clearTimeout(pairingTimer);
           accepted = true;
+          pairingStage = 'Connected';
+          ui.detail.textContent = '3 / 3 · Computer confirmed the session';
           connectionStatus('Computer connected', 'connected');
           ui.start.disabled = false;
           ui.pair.hidden = true;
-          setStatus('Ready for movement', 'Start sensors, allow motion access, then tilt or turn your phone. Your streams will appear on the computer.');
+          setStatus('Ready for movement', 'Tap Start sensors, allow motion access if asked, then tilt or turn your phone. Your streams will appear on the computer.');
+          ui.permissions.textContent = 'A permission popup is not required in every browser. Camera and microphone access are not needed.';
         } else if (data.type === 'rejected') {
           pairingFailed('Pairing was not accepted', 'The code may have expired or another phone may already be connected. Scan the current code from your computer.', attempt);
         }
       });
-      current.on('close', () => pairingFailed('Your computer disconnected', 'Sensor sending has stopped. Keep the desktop workspace open, then try Pair again or scan its new code.', attempt));
-      current.on('error', () => pairingFailed('The connection was interrupted', 'Sensor sending has stopped. Check the Wi-Fi connection and try Pair again.', attempt));
+      current.on('close', () => pairingFailed(accepted ? 'Your computer disconnected' : 'The computer closed the connection',
+        'Keep the desktop workspace open. If another phone tab is connected, close it. Try Pair again or scan a fresh code from the computer.', attempt));
+      current.on('error', () => pairingFailed('The network connection failed', 'Sensor sending has stopped. Check the Wi-Fi connection and try Pair again. If needed, open the complete link in Chrome on Android or Safari on iPhone.', attempt));
     });
     peer.on('error', error => {
       if (attempt !== generation) return;
-      // Signaling is not needed to keep an established direct data connection alive.
+      // Signaling is not needed to keep an established data connection alive.
       if (accepted && connection?.open && ['network', 'server-error', 'socket-error', 'socket-closed'].includes(error?.type)) return;
-      pairingFailed('Could not reach your computer', 'Check that its workspace is still open. Use the same Wi-Fi network, then try Pair again or scan a fresh code.', attempt);
+      if (error?.type === 'peer-unavailable') {
+        pairingFailed('Your computer’s session is unavailable', 'Its page may have been closed or refreshed. Create a fresh pairing code on the computer, then scan it again.', attempt);
+      } else if (error?.type === 'browser-incompatible') {
+        pairingFailed('This browser cannot make the connection', 'Open the complete pairing link in Chrome on Android or Safari on iPhone.', attempt);
+      } else if (['network', 'server-error', 'socket-error', 'socket-closed', 'ssl-unavailable'].includes(error?.type)) {
+        pairingFailed('Could not reach the pairing service', 'Check this phone’s internet connection. A network or browser blocker may prevent the pairing service from opening. Try Pair again or open the complete link in your phone’s full browser.', attempt);
+      } else {
+        pairingFailed('Could not reach your computer', 'Check that its workspace is still open. Use the same Wi-Fi network, then try Pair again or scan a fresh code.', attempt);
+      }
     });
     peer.on('disconnected', () => {
       if (attempt !== generation || (accepted && connection?.open)) return;
       pairingFailed('Pairing service disconnected', 'Check your internet connection, then try Pair again.', attempt);
     });
   } catch {
-    pairingFailed('This browser could not connect', 'Open the pairing link in your phone’s full browser and try again.', attempt);
+    pairingFailed('This browser could not connect', 'Open the complete pairing link in your phone’s full browser and try again.', attempt);
   }
 }
 
@@ -200,7 +240,7 @@ function renderReadings(values) {
   ];
   for (const [prefix, target] of groups) {
     const readings = values.filter(item => item.id.startsWith(`${prefix}.`));
-    $(target).textContent = readings.length ? readings.map(item => `${item.id.split('.').at(-1)} ${item.value.toFixed(1)}`).join(' · ') : 'Not available';
+    $(target).textContent = readings.length ? readings.map(item => `${item.id.split('.').pop()} ${item.value.toFixed(1)}`).join(' · ') : 'Not available';
   }
   const tilt = values.find(item => item.id === 'orientation.gamma');
   if (tilt) ui.glyph.style.transform = `rotate(${Math.max(-30, Math.min(30, tilt.value))}deg)`;
@@ -338,4 +378,6 @@ window.addEventListener('pagehide', () => {
   ui.pair.hidden = false;
   setStatus('Connection closed', 'Tap Pair again to reconnect to your computer.');
 });
+document.documentElement?.setAttribute('data-phone-ready', 'true');
+window.imuPhoneStartup?.ready();
 pair();

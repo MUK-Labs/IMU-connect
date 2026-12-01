@@ -8,9 +8,9 @@ const outdir = fileURLToPath(new URL('../dist/', import.meta.url));
 await rm(outdir, { recursive: true, force: true });
 await mkdir(outdir);
 await cp(new URL('../public/', import.meta.url), outdir, { recursive: true });
-const result = await build({ entryPoints: ['public/app.js', 'public/phone.js'], outdir, bundle: true, format: 'esm', target: ['es2022'], minify: true, metafile: true });
+const result = await build({ entryPoints: ['public/app.js', 'public/phone.js'], outdir, bundle: true, format: 'esm', target: ['es2020'], minify: true, metafile: true });
 // Keep returning visitors on a matching set of HTML, scripts, and styles.
-for (const [page, assets] of [['index.html', ['style.css', 'app.js']], ['phone.html', ['phone.css', 'phone.js']]]) {
+for (const [page, assets] of [['index.html', ['style.css', 'app.js']], ['phone.html', ['phone.css', 'phone-startup.js', 'phone.js']]]) {
   let html = await readFile(path.join(outdir, page), 'utf8');
   for (const asset of assets) {
     const digest = createHash('sha256').update(await readFile(path.join(outdir, asset))).digest('hex').slice(0, 12);

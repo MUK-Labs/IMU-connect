@@ -8,6 +8,7 @@
   <meta name="description" content="Turn your phone's movement into live control signals for IMU Connect.">
   <title>Phone sender · IMU Connect</title>
   <link rel="stylesheet" href="./phone.css">
+  <script defer src="./phone-startup.js"></script>
   <script type="module" src="./phone.js"></script>
 </head>
 <body>
@@ -24,19 +25,22 @@
     </section>
 
     <section class="sender-panel" aria-labelledby="sender-title">
-      <div class="connection-line"><span id="connection-badge" class="badge" data-state="waiting">Connecting</span><span id="sensor-badge" class="sensor-status">Sensors off</span></div>
+      <div class="connection-line"><span id="connection-badge" class="badge" data-state="waiting">Loading app</span><span id="sensor-badge" class="sensor-status">Sensors off</span></div>
       <div class="device-stage" aria-hidden="true">
         <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
         <div class="phone-glyph" id="phone-glyph"><span class="phone-camera"></span><span class="phone-signal"><i></i><i></i><i></i><i></i><i></i></span><span class="phone-home"></span></div>
         <span class="axis-label axis-x">X</span><span class="axis-label axis-y">Y</span><span class="axis-label axis-z">Z</span>
       </div>
       <div class="status-copy" aria-live="polite" aria-atomic="true">
-        <h2 id="sender-title">Connecting to your computer</h2>
-        <p id="status-message">Keep the desktop workspace open while your phone pairs.</p>
+        <h2 id="sender-title">Loading your phone controls</h2>
+        <p id="status-message">The connection will start once the app is ready. Keep the computer’s workspace open.</p>
       </div>
       <button id="start-sensors" class="primary-button" type="button" disabled>Start sensors</button>
       <button id="pair-again" class="secondary-button" type="button" hidden>Pair again</button>
-      <p id="permission-note" class="permission-note">You choose when sensor access starts. Camera and microphone access are not needed.</p>
+      <button id="reload-phone" class="secondary-button" type="button" hidden>Reload page</button>
+      <p id="permission-note" class="permission-note">Start sensors becomes available once the computer connects. Allow motion access if asked; some browsers do not show a popup.</p>
+      <noscript><p class="permission-note">JavaScript is required. Enable it in this browser, then reopen the complete pairing link.</p></noscript>
+      <details class="connection-details"><summary>Connection details</summary><dl><div><dt>Phone app</dt><dd id="phone-app-state">Loading</dd></div><div><dt>Pairing stage</dt><dd id="pairing-detail">Waiting for the phone app</dd></div></dl></details>
 
       <div class="metrics" aria-label="Live sending statistics">
         <div><strong id="stream-count">0</strong><span>active streams</span></div>
@@ -64,12 +68,12 @@
       </ul>
       <details>
         <summary>Pairing or sensor access not working?</summary>
-        <p>Open this link in your phone’s full browser, rather than an embedded QR scanner or messaging browser. Use Safari on iPhone or Chrome on Android, and allow motion access when asked.</p>
+        <p>Open the complete pairing link in your phone’s full browser. Use Safari on iPhone or Chrome on Android. After the computer connects, tap Start sensors and allow motion access if asked. Some browsers start without showing a prompt.</p>
         <p>If access was denied, check the browser’s site permissions, then reopen the current QR code. This page must use HTTPS. For pairing problems, try the same Wi-Fi network on both devices, disable a VPN temporarily, and avoid guest networks that isolate devices.</p>
-        <p>Pairing uses an online signaling service. Some restricted networks block direct browser connections. If “Pair again” does not help, generate a fresh pairing code on the computer.</p>
+        <p>Pairing uses public online services. An encrypted relay is available when a direct route fails, but some networks or service outages can still prevent a connection. Check Connection details, try Pair again, or scan a fresh code from the computer.</p>
       </details>
     </section>
-    <footer>IMU Connect <span>·</span> MUK Labs <span>·</span> Sensor values travel over a direct encrypted browser connection.</footer>
+    <footer>IMU Connect <span>·</span> MUK Labs <span>·</span> Sensor values use an encrypted connection, directly or through a relay.</footer>
   </main>
 </body>
 </html>

@@ -161,7 +161,8 @@ $('#pair').addEventListener('click', async () => {
   state.mode = 'pairing'; state.pairKey = crypto.randomUUID();
   $('#pair').disabled = true; $('#pair-status').textContent = 'Contacting the pairing service…';
   let peer;
-  try { peer = new Peer(`imu-${crypto.randomUUID()}`, { debug:0, config:{ iceServers:[{urls:'stun:stun.l.google.com:19302'}] } }); }
+  // PeerJS 1.5.5 includes STUN and public TURN relays in its default ICE config.
+  try { peer = new Peer(`imu-${crypto.randomUUID()}`, { debug:0 }); }
   catch { state.mode = 'idle'; $('#pair').disabled = false; $('#pair-status').textContent = 'This browser could not start pairing. Use a current desktop browser with WebRTC support.'; updateConnection(); return; }
   state.peer = peer;
   const readyTimeout = setTimeout(() => { if (state.peer === peer && !state.phoneLink) { $('#pair-status').textContent = 'Pairing service did not respond. Check internet access and try again.'; $('#pair').disabled = false; } }, 15000);
@@ -183,26 +184,41 @@ $('#pair').addEventListener('click', async () => {
   peer.on('connection', connection => {
     if (generation !== state.generation || state.connection || state.pendingConnections.size >= 4) return connection.close();
     state.pendingConnections.add(connection);
-    let authenticated = false, windowStart = performance.now(), received = 0;
-    const timeout = setTimeout(() => { if (!authenticated) { ended(); connection.close(); } }, 6000);
-    const ended = () => {
-      clearTimeout(timeout); state.pendingConnections.delete(connection);
-      if (state.connection === connection) { state.connection = null; disarm('Phone disconnected. MIDI output stopped.'); state.mode = 'pairing'; invalidateSignals(); $('#pair-status').textContent = 'Phone disconnected. Scan the code again to reconnect.'; updateStats(); }
+    let authenticated = false, closed = false, channelReady = false, windowStart = performance.now(), received = 0;
+    let negotiationTimer = null, handshakeTimer = null;
+    const clearTimers = () => { clearTimeout(negotiationTimer); clearTimeout(handshakeTimer); };
+    const ended = (message = 'Phone disconnected. Scan the code again to reconnect.') => {
+      if (closed) return;
+      closed = true; clearTimers(); state.pendingConnections.delete(connection);
+      if (state.connection === connection) { state.connection = null; disarm('Phone disconnected. MIDI output stopped.'); state.mode = 'pairing'; invalidateSignals(); $('#pair-status').textContent = message; updateStats(); }
+      else if (generation === state.generation && !state.connection && !state.pendingConnections.size) $('#pair-status').textContent = message;
     };
-    connection.on('error', () => { ended(); connection.close(); });
+    const fail = message => { ended(message); connection.close(); };
+    const opened = () => {
+      if (closed || generation !== state.generation || (state.connection && state.connection !== connection)) return fail();
+      if (channelReady || authenticated) return;
+      channelReady = true; clearTimeout(negotiationTimer);
+      $('#pair-status').textContent = 'Phone connection open. Confirming the pairing code…';
+      handshakeTimer = setTimeout(() => fail('Phone did not confirm the pairing code. Tap Pair again on your phone or scan a fresh code.'), 10000);
+    };
+    $('#pair-status').textContent = 'Phone found. Establishing an encrypted connection…';
+    // PeerJS emits connection when an offer arrives, before ICE negotiation finishes.
+    negotiationTimer = setTimeout(() => fail('Phone connection timed out. Tap Pair again on your phone, or try another network.'), 30000);
+    connection.on('open', opened);
+    connection.on('error', () => fail('Phone connection failed. Tap Pair again on your phone, or try another network.'));
     connection.on('data', data => {
-      if (generation !== state.generation) return connection.close();
+      if (closed || generation !== state.generation || !connection.open) return fail();
       if (!authenticated) {
-        if (!hasFields(data, ['type','version','key']) || data.type !== 'hello' || data.version !== 1 || data.key !== state.pairKey || state.connection) return connection.close();
-        authenticated = true; clearTimeout(timeout); state.pendingConnections.delete(connection); state.connection = connection; state.mode = 'phone';
+        if (!hasFields(data, ['type','version','key']) || data.type !== 'hello' || data.version !== 1 || data.key !== state.pairKey || state.connection) return fail('Pairing code was not accepted. Scan the current code from your computer.');
+        authenticated = true; clearTimers(); state.pendingConnections.delete(connection); state.connection = connection; state.mode = 'phone';
         disarm(); invalidateSignals();
-        try { connection.send({type:'accepted'}); } catch { ended(); connection.close(); return; }
+        try { connection.send({type:'accepted'}); } catch { fail(); return; }
         $('#pair-status').textContent = 'Phone connected. Tap Start sensors on your phone.';
         $('#diag-transport').textContent = 'Encrypted WebRTC data channel';
         $('#diag-detail').textContent = 'Phone browser. Sensor availability depends on the device and browser.';
         updateConnection(); return;
       }
-      if (state.connection !== connection) return connection.close();
+      if (state.connection !== connection) return fail();
       if (!hasFields(data, ['type'])) return;
       if (data.type === 'paused') { disarm('Phone sensors paused. MIDI output stopped.'); invalidateSignals(); $('#pair-status').textContent = 'Phone connected; sensors paused.'; updateStats(); return; }
       if (performance.now() - windowStart >= 1000) { windowStart = performance.now(); received = 0; }
@@ -210,7 +226,8 @@ $('#pair').addEventListener('click', async () => {
       if (!hasFields(data, ['values']) || !Array.isArray(data.values) || data.values.some(value => !hasFields(value, ['id','label','value']))) return;
       try { acceptSamples(validateMotion(data), 'Phone browser'); $('#pair-status').textContent = 'Connected and receiving motion.'; } catch { /* Drop malformed peer data. */ }
     });
-    connection.on('close', ended);
+    connection.on('close', () => ended());
+    if (connection.open) opened();
   });
   peer.on('error', error => {
     clearTimeout(readyTimeout); if (generation !== state.generation) return;

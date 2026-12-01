@@ -62,16 +62,16 @@ Once GitHub Pages deployment has succeeded, open [IMU-connect](https://muk-labs.
 
 1. Select **Phone browser**, open **Set up connection**, and click **Create pairing code**.
 2. Scan its QR code with the phone, or open the complete pairing link in the phone's browser.
-3. Tap **Start sensors** on the phone and grant motion/orientation permission when prompted. Keep that page visible and the phone awake.
+3. Wait for the phone to connect, then tap **Start sensors**. Allow motion/orientation access if asked; some browsers start without a permission prompt. Keep that page visible and the phone awake.
 4. Move the phone and confirm that live values and plots appear on the desktop.
 5. In **Explore signals**, select a stream and click **Map this signal**. Set its input range, MIDI channel, and CC number. Repeat for other streams.
 6. Click **Enable MIDI**, choose the output port, and click **Start MIDI output**.
 
-Both devices need internet access for initial pairing through the public signaling service. Using the same Wi-Fi is a good starting point, but direct connectivity depends on the network. This prototype has no TURN relay, so guest networks, restrictive firewalls, or some NAT configurations can prevent pairing. The phone page must use **HTTPS**; opening an ordinary `http://192.168…` development URL will not provide the required secure sensor context.
+Both devices need internet access for initial pairing through the public signaling service. The connection can be direct or use PeerJS's public TURN relay fallback; sensor readings remain encrypted in either case. Using the same Wi-Fi is a good starting point. Public-service availability and network restrictions can still prevent a connection, and relayed sessions need continued internet access. The phone page must use **HTTPS**; opening an ordinary `http://192.168…` development URL will not provide the required secure sensor context.
 
 Available motion and orientation readings depend on the phone, browser, permissions, and hardware. Missing readings are not treated as zero. Orientation angles are browser-provided measurements, not guaranteed compass headings. See [browser motion permissions](https://developer.mozilla.org/en-US/docs/Web/API/DeviceMotionEvent/requestPermission_static).
 
-The pairing link contains a session credential. Share it only with the phone you want to use. One phone can connect to a session at a time. If you refresh the phone page, scan the QR code again; creating a new desktop session invalidates the previous link. Sensor samples travel directly over an encrypted WebRTC data channel; PeerJS Cloud handles connection setup, and Google's public STUN service helps discover connectivity. Those services see connection metadata. See [architecture and limitations](docs/architecture.md) for details.
+The pairing link contains a session credential. Share it only with the phone you want to use. One phone can connect to a session at a time. If you refresh the phone page, scan the QR code again; creating a new desktop session invalidates the previous link. PeerJS Cloud handles connection setup, Google's public STUN service helps discover connectivity, and a TURN relay may forward encrypted sensor traffic. Those services see connection metadata; the relay cannot read the encrypted sensor values. See [architecture and limitations](docs/architecture.md) for details.
 
 ## Route MIDI into software
 
@@ -97,9 +97,10 @@ Mappings are saved in this browser when local storage is available. Use **Export
 
 ## Troubleshooting
 
-- **QR pairing never connects:** Keep both pages open, check internet access, try the same non-guest Wi-Fi, and recreate the pairing session. Restrictive networks may need a TURN service, which this prototype does not configure.
-- **Phone connects but no readings arrive:** Tap Start sensors, allow motion access, move the phone, and keep the page visible. Try the phone's main browser instead of an embedded QR-reader browser. A connection alone does not prove sensor availability.
-- **Motion permission denied:** Check the browser's site permissions, reload the phone page, and tap Start sensors again. The permission request must follow that user action.
+- **Phone controls do not load:** Use the displayed Reload page button, or open a fresh complete pairing link in Chrome on Android or Safari on iPhone. The phone's Connection details distinguish app loading from pairing-service, network, and session-confirmation failures.
+- **QR pairing never connects:** Keep both pages open and check **Connection details** on the phone, then try **Pair again**. If needed, create a new session on the desktop and scan its fresh QR code. Check internet access, try the same non-guest Wi-Fi, and temporarily disconnect a VPN. The public relay fallback does not guarantee access through every network or service outage.
+- **Phone connects but no readings arrive:** Tap Start sensors after the connection is ready, allow motion access if asked, move the phone, and keep the page visible. A permission prompt is not shown in every browser. Try the phone's main browser instead of an embedded QR-reader browser. A connection alone does not prove sensor availability.
+- **Motion permission denied:** Check the browser's site permissions and rescan the current QR code after reloading the phone page. Once connected, tap Start sensors again. Browsers that request permission need that explicit user action.
 - **No MIDI output listed:** Create or enable a MIDI bus first, grant browser MIDI permission, and check browser support. Selecting an output does not enable sending by itself.
 - **DAW receives nothing:** Enable MIDI sending, verify fresh mapped streams, and enable the same input port/channel in the DAW.
 - **Receiver cannot connect:** Keep its launcher terminal open and use the fresh tokenized URL printed by that process. If Pages cannot reach it, allow local/loopback access in browser site permissions or use the printed local URL.
