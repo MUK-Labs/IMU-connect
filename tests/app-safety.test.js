@@ -5,11 +5,13 @@ import { readFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import * as mapping from '../public/mapping.js';
 import { validateMotion } from '../public/protocol.js';
+import { getPeerOptions, relayConfigured, relayStatus } from '../public/rtc-config.js';
 
 const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*;$/gm, '');
 
 function workspace(options = {}) {
   let time = 10_000, sequence = 0;
+  const diagnostics = [];
   const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [], replacedUrls = [], qrCodes = [];
   class Element {
     constructor(tag = 'div') { this.tag = tag; this.dataset = {}; this.children = []; this.options = []; this.listeners = new Map(); this.style = {}; this.value = ''; this.clientWidth = 0; this.clientHeight = 0; this.classList = { toggle() {}, add() {}, remove() {} }; }
@@ -52,6 +54,9 @@ function workspace(options = {}) {
     addEventListener() {},
   };
   const context = vm.createContext({
+    getPeerOptions, relayConfigured, relayStatus,
+    observeConnection(connection, callback) { const observer = {connection, callback, stopped:false}; diagnostics.push(observer); callback('ICE: new'); return () => { observer.stopped = true; }; },
+    formatConnectionDiagnostics: report => report,
     ...mapping, validateMotion, Peer, QRCode: { toCanvas: async (_canvas, url) => { qrCodes.push(url); } },
     document, devicePixelRatio: 1, navigator: {}, window: { scrollTo() {}, addEventListener() {} },
     location: new URL(options.url || 'https://example.com/'),
@@ -83,7 +88,7 @@ function workspace(options = {}) {
     return { peer, connection };
   }
   return {
-    ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls, qrCodes,
+    ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls, qrCodes, diagnostics,
     advance(ms) { time += ms; },
     elapse(ms) {
       const target = time + ms;
@@ -121,7 +126,7 @@ test('new pairing codes reload the phone document while keeping the secret in th
 
 test('slow ICE negotiation gets its own deadline before the pairing handshake starts', async () => {
   const app = workspace(), { peer, connection } = await app.offer();
-  assert.equal(Object.hasOwn(peer.options, 'config'), false, 'keep PeerJS default TURN fallback');
+  assert.deepEqual(peer.options, getPeerOptions(), 'use the explicit project ICE configuration');
   app.elapse(7000);
   assert.equal(connection.closeCalls, 0);
   assert.equal(app.state.pendingConnections.size, 1);
@@ -360,4 +365,23 @@ test('invalid suggested ranges cannot become mapping settings', async () => {
     assert.equal(app.state.mappings[0].min, -1);
     assert.equal(app.state.mappings[0].max, 1);
   }
+});
+
+test('desktop retains failed route diagnostics and stops observers when the session is replaced', async () => {
+  const app = workspace();
+  await app.offer();
+  const first = app.diagnostics[0];
+  first.callback('ICE: checking\nLocal routes: host 1, srflx 0, relay 0');
+  app.elapse(30_000);
+  assert.equal(first.stopped, true);
+  assert.match(app.element('#pair-network').textContent, /host 1/);
+  assert.match(app.element('#pair-status').textContent, relayConfigured ? /network route/i : /no relay configured/i);
+  await app.offer();
+  const second = app.diagnostics[1];
+  first.callback('Late old report');
+  assert.equal(app.element('#pair-network').textContent, 'ICE: new');
+  app.disconnect();
+  assert.equal(second.stopped, true);
+  second.callback('Late disconnected report');
+  assert.equal(app.element('#pair-network').textContent, 'Waiting for a phone');
 });

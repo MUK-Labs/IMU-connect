@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { getPeerOptions, relayConfigured, relayStatus } from '../public/rtc-config.js';
 
 // Exercise the real sender in isolation, replacing only its PeerJS import and
 // browser boundaries. This does not claim to test physical sensors or browser UI.
 const senderSource = readFileSync(new URL('../public/phone.js', import.meta.url), 'utf8')
-  .replace(/^import Peer from ['"]peerjs['"];?\s*/m, '');
+  .replace(/^import .*;$/gm, '');
 
 class EventTargetStub {
   listeners = new Map();
@@ -31,6 +32,7 @@ class PeerEmitter {
 function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&key=session-test-key', historyThrows = false, connectThrows = false } = {}) {
   const elements = new Map();
   const sent = [];
+  const diagnostics = [];
   const permissionCalls = [];
   const pendingPermissions = [];
   const timers = new Map();
@@ -70,7 +72,7 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     };
   }
   class PeerStub extends PeerEmitter {
-    constructor() { super(); peer = this; peers.push(this); this.connections = []; }
+    constructor(id, options) { super(); peer = this; peers.push(this); this.connections = []; this.options = options; }
     connect() {
       if (connectThrows) throw new Error('Simulated peer.connect failure');
       connection = Object.assign(new PeerEmitter(), {
@@ -88,6 +90,9 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     destroy() { this.destroyed = true; for (const active of this.connections) active.close(); }
   }
   const context = vm.createContext({
+    getPeerOptions, relayConfigured, relayStatus,
+    observeConnection(connection, callback) { const observer = {connection, callback, stopped:false}; diagnostics.push(observer); callback('ICE: new'); return () => { observer.stopped = true; }; },
+    formatConnectionDiagnostics: report => report,
     Peer: PeerStub, document, window, navigator: {}, URLSearchParams, Date,
     location,
     history: { replaceState(_state, _unused, url) { if (historyThrows) throw new Error('Simulated history SecurityError'); replacedUrl = url; location.hash = ''; } },
@@ -116,7 +121,7 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     }
   }
   return {
-    element, window, document, location, reloadHashes, sent, permissionCalls, pendingPermissions, peers, connections,
+    element, window, document, location, reloadHashes, sent, permissionCalls, pendingPermissions, peers, connections, diagnostics,
     get peer() { return peer; },
     get connection() { return connection; },
     get replacedUrl() { return replacedUrl; },
@@ -406,4 +411,21 @@ test('empty, unrelated or incomplete fragments leave the current sensor session 
     assert.equal(phone.window.count('devicemotion'), 1, fragment);
     assert.equal(phone.intervalCount, 1, fragment);
   }
+});
+
+test('phone keeps the last route report after timeout and ignores diagnostic updates from an old attempt', () => {
+  const phone = createPhone();
+  assert.deepEqual(phone.peer.options, getPeerOptions());
+  phone.openService();
+  const first = phone.diagnostics[0];
+  first.callback('ICE: checking\nLocal routes: host 1, srflx 0, relay 0');
+  phone.advance(30_000);
+  assert.equal(first.stopped, true);
+  assert.match(phone.element('phone-network').textContent, /host 1/);
+  assert.match(phone.element('status-message').textContent, relayConfigured ? /network route/i : /no relay configured/i);
+  phone.retry();
+  first.callback('Late old report');
+  assert.equal(phone.element('phone-network').textContent, 'Waiting for the pairing service');
+  phone.openService();
+  assert.equal(phone.element('phone-network').textContent, 'ICE: new');
 });

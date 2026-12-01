@@ -1,4 +1,6 @@
 import Peer from 'peerjs';
+import { getPeerOptions, relayConfigured, relayStatus } from './rtc-config.js';
+import { observeConnection, formatConnectionDiagnostics } from './connection-diagnostics.js';
 
 const $ = id => document.getElementById(id);
 const ui = {
@@ -10,12 +12,14 @@ const ui = {
 const params = new URLSearchParams(location.hash.slice(1));
 const receiver = params.get('receiver');
 const key = params.get('key');
+$('phone-relay').textContent = relayStatus;
 // The pairing secret is session-only. Refreshing this page requires a fresh scan.
 try { if (location.hash) history.replaceState(null, '', location.pathname + location.search); }
 catch { /* Some embedded browsers restrict history; pairing can still continue. */ }
 
 let peer = null;
 let connection = null;
+let stopDiagnostics = null;
 let accepted = false;
 let running = false;
 let requesting = false;
@@ -83,6 +87,8 @@ function stopSensors({ notify = true, message = 'Tap Start sensors whenever you 
 }
 
 function destroyPairing() {
+  stopDiagnostics?.();
+  stopDiagnostics = null;
   clearTimeout(pairingTimer);
   pairingTimer = null;
   accepted = false;
@@ -117,6 +123,7 @@ function pairingStep(stage, title, message, timeoutMessage, timeoutMs, attempt) 
 function pair() {
   const attempt = ++generation;
   destroyPairing();
+  $('phone-network').textContent = 'No connection attempt yet';
   ui.pair.hidden = true;
   ui.start.disabled = true;
   if (!receiver || !key || receiver.length > 256 || key.length > 512 || !/^[a-zA-Z0-9_-]+$/.test(receiver)) {
@@ -138,18 +145,18 @@ function pair() {
     setStatus('Try your phone’s full browser', 'This browser cannot make the connection. Open the complete pairing link in Safari on iPhone or Chrome on Android.');
     return;
   }
+  $('phone-network').textContent = 'Waiting for the pairing service';
   ui.permissions.textContent = 'Start sensors becomes available once the computer connects. Some browsers allow motion without showing a permission popup.';
   pairingStep('1 / 3 · Contacting pairing service', 'Finding the pairing service',
     'Both devices need internet for this step. Keep the computer’s workspace open.',
     'The pairing service did not respond. Check internet access on this phone, then tap Pair again. If needed, open the complete link in Chrome on Android or Safari on iPhone.', 15000, attempt);
   try {
-    // The pinned PeerJS version supplies STUN plus public TURN relay fallback.
-    peer = new Peer(undefined, { debug: 0 });
+    peer = new Peer(undefined, getPeerOptions());
     peer.on('open', () => {
       if (attempt !== generation || !peer || connection) return;
       pairingStep('2 / 3 · Finding a network route', 'Connecting to your computer',
-        'Trying a direct connection and an encrypted relay when needed. Keep both pages visible.',
-        'No network route to the computer was established. Check that both pages are open, use the same Wi-Fi, and try Pair again. Guest Wi-Fi or a VPN can block this connection.', 30000, attempt);
+        relayConfigured ? 'Trying a direct connection or the configured relay. Keep both pages visible.' : 'Trying a direct connection. Keep both pages visible. This site has no relay configured yet.',
+        relayConfigured ? 'No network route to the computer was established. Open Connection details below to check the network route.' : 'No direct network route opened, and this site has no relay configured. Open Connection details below. Keep both pages open and check that Chrome has Local Network access on the computer.', 30000, attempt);
       try {
         connection = peer.connect(receiver, { reliable: false, serialization: 'json', metadata: { app: 'imu-connect', version: 1 } });
         if (!connection) throw new Error('No data connection');
@@ -158,6 +165,9 @@ function pair() {
         return;
       }
       const current = connection;
+      stopDiagnostics = observeConnection(current, snapshot => {
+        if (attempt === generation && current === connection) $('phone-network').textContent = formatConnectionDiagnostics(snapshot);
+      });
       current.on('open', () => {
         if (attempt !== generation || current !== connection || accepted) return;
         pairingStep('3 / 3 · Confirming session', 'Confirming your pairing code',

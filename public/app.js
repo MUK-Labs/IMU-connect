@@ -2,9 +2,13 @@ import Peer from 'peerjs';
 import QRCode from 'qrcode';
 import { normalizeMapping, mapValue, midiMessage, detectConflicts, parsePreset, exportPreset } from './mapping.js';
 import { validateMotion } from './protocol.js';
+import { getPeerOptions, relayConfigured, relayStatus } from './rtc-config.js';
+import { observeConnection, formatConnectionDiagnostics } from './connection-diagnostics.js';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
+const diagnosticObservers = new Set();
+$('#pair-relay').textContent = relayStatus;
 const state = { source: 'browser', zigLastSample: 0, mode: 'idle', streams: new Map(), focus: null, count: 0, rate: 0, rateSince: performance.now(), lastSample: 0, peer: null, connection: null, pendingConnections: new Set(), socket: null, pairKey: null, phoneLink: null, midi: null, output: null, armed: false, mappings: [], routeValues: new Map(), sentValues: new Map(), lastRateCount: 0, demoTimer: null, generation: 0 };
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasFields = (value, fields) => isRecord(value) && fields.every(field => Object.hasOwn(value, field));
@@ -37,6 +41,9 @@ function disarm(message = '') {
 function disconnect() {
   const wasDemo = state.mode === 'demo';
   disarm(); state.generation++;
+  for (const stop of diagnosticObservers) stop();
+  diagnosticObservers.clear();
+  $('#pair-network').textContent = 'Waiting for a phone';
   clearInterval(state.demoTimer); state.demoTimer = null;
   const connection = state.connection, peer = state.peer, socket = state.socket;
   state.connection = null; state.peer = null; state.socket = null;
@@ -161,8 +168,7 @@ $('#pair').addEventListener('click', async () => {
   state.mode = 'pairing'; state.pairKey = crypto.randomUUID();
   $('#pair').disabled = true; $('#pair-status').textContent = 'Contacting the pairing service…';
   let peer;
-  // PeerJS 1.5.5 includes STUN and public TURN relays in its default ICE config.
-  try { peer = new Peer(`imu-${crypto.randomUUID()}`, { debug:0 }); }
+  try { peer = new Peer(`imu-${crypto.randomUUID()}`, getPeerOptions()); }
   catch { state.mode = 'idle'; $('#pair').disabled = false; $('#pair-status').textContent = 'This browser could not start pairing. Use a current desktop browser with WebRTC support.'; updateConnection(); return; }
   state.peer = peer;
   const readyTimeout = setTimeout(() => { if (state.peer === peer && !state.phoneLink) { $('#pair-status').textContent = 'Pairing service did not respond. Check internet access and try again.'; $('#pair').disabled = false; } }, 15000);
@@ -187,11 +193,16 @@ $('#pair').addEventListener('click', async () => {
     if (generation !== state.generation || state.connection || state.pendingConnections.size >= 4) return connection.close();
     state.pendingConnections.add(connection);
     let authenticated = false, closed = false, channelReady = false, windowStart = performance.now(), received = 0;
+    const stopDiagnostics = observeConnection(connection, snapshot => {
+      if (closed || generation !== state.generation || (state.connection && state.connection !== connection)) return;
+      $('#pair-network').textContent = formatConnectionDiagnostics(snapshot);
+    });
+    diagnosticObservers.add(stopDiagnostics);
     let negotiationTimer = null, handshakeTimer = null;
     const clearTimers = () => { clearTimeout(negotiationTimer); clearTimeout(handshakeTimer); };
     const ended = (message = 'Phone disconnected. Scan the code again to reconnect.') => {
       if (closed) return;
-      closed = true; clearTimers(); state.pendingConnections.delete(connection);
+      closed = true; clearTimers(); stopDiagnostics(); diagnosticObservers.delete(stopDiagnostics); state.pendingConnections.delete(connection);
       if (state.connection === connection) { state.connection = null; disarm('Phone disconnected. MIDI output stopped.'); state.mode = 'pairing'; invalidateSignals(); $('#pair-status').textContent = message; updateStats(); }
       else if (generation === state.generation && !state.connection && !state.pendingConnections.size) $('#pair-status').textContent = message;
     };
@@ -205,7 +216,9 @@ $('#pair').addEventListener('click', async () => {
     };
     $('#pair-status').textContent = 'Phone found. Establishing an encrypted connection…';
     // PeerJS emits connection when an offer arrives, before ICE negotiation finishes.
-    negotiationTimer = setTimeout(() => fail('Phone connection timed out. Tap Pair again on your phone, or try another network.'), 30000);
+    negotiationTimer = setTimeout(() => fail(relayConfigured
+      ? 'Phone connection timed out. Open Connection details below to check the network route.'
+      : 'Phone connection timed out. No direct route opened, and this site has no relay configured. Open Connection details below.'), 30000);
     connection.on('open', opened);
     connection.on('error', () => fail('Phone connection failed. Tap Pair again on your phone, or try another network.'));
     connection.on('data', data => {
