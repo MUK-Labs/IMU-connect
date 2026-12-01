@@ -12,6 +12,7 @@ const source = (await readFile(new URL('../public/app.js', import.meta.url), 'ut
 function workspace(options = {}) {
   let time = 10_000, sequence = 0;
   const diagnostics = [];
+  const documentEvents = new Map(), windowEvents = new Map();
   const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [], replacedUrls = [], qrCodes = [];
   class Element {
     constructor(tag = 'div') { this.tag = tag; this.dataset = {}; this.children = []; this.options = []; this.listeners = new Map(); this.style = {}; this.value = ''; this.clientWidth = 0; this.clientHeight = 0; this.classList = { toggle() {}, add() {}, remove() {} }; }
@@ -51,14 +52,14 @@ function workspace(options = {}) {
   const document = {
     hidden: false, querySelector: element, querySelectorAll: () => [],
     createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }),
-    addEventListener() {},
+    addEventListener(name, callback) { documentEvents.set(name, callback); },
   };
   const context = vm.createContext({
     getPeerOptions, relayConfigured, relayStatus,
     observeConnection(connection, callback) { const observer = {connection, callback, stopped:false}; diagnostics.push(observer); callback('ICE: new'); return () => { observer.stopped = true; }; },
     formatConnectionDiagnostics: report => report,
     ...mapping, validateMotion, Peer, QRCode: { toCanvas: async (_canvas, url) => { qrCodes.push(url); } },
-    document, devicePixelRatio: 1, navigator: {}, window: { scrollTo() {}, addEventListener() {} },
+    document, devicePixelRatio: 1, navigator: {}, window: { scrollTo() {}, addEventListener(name, callback) { windowEvents.set(name, callback); } },
     location: new URL(options.url || 'https://example.com/'),
     history: { replaceState(_state, _title, url) { replacedUrls.push(url); } }, localStorage: { getItem() { return null; }, setItem() {} },
     performance: { now: () => time }, Date: class extends Date { static now() { return time; } },
@@ -89,6 +90,8 @@ function workspace(options = {}) {
   }
   return {
     ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls, qrCodes, diagnostics,
+    setHidden(hidden) { document.hidden = hidden; documentEvents.get('visibilitychange')?.(); },
+    pagehide() { windowEvents.get('pagehide')?.(); },
     advance(ms) { time += ms; },
     elapse(ms) {
       const target = time + ms;
@@ -384,4 +387,86 @@ test('desktop retains failed route diagnostics and stops observers when the sess
   assert.equal(second.stopped, true);
   second.callback('Late disconnected report');
   assert.equal(app.element('#pair-network').textContent, 'Waiting for a phone');
+});
+
+test('hidden desktop keeps MIDI armed and sends fresh phone data without timer ticks', async () => {
+  const app = workspace(), {connection} = await app.pair();
+  app.element('#monitor').hidden = true;
+  connection.emit('data', motion(0)); app.route('phone:acceleration.x');
+  app.state.mappings[0].smoothing = 0.5;
+  await app.element('#arm').fire('click'); app.tick(34);
+  assert.equal(app.sentMidi.at(-1)[2], 64);
+  app.setHidden(true);
+  assert.equal(app.state.armed, true);
+  assert.equal(app.armProblem(), null);
+  app.advance(34); connection.emit('data', motion(1));
+  assert.equal(app.sentMidi.at(-1)[2], 95, 'hiding preserves the smoothing history');
+  assert.equal(app.sentMidi.length, 2, 'new data drives MIDI without a timer callback');
+  app.advance(1); connection.emit('data', motion(-1));
+  assert.equal(app.sentMidi.length, 2, 'bursts are coalesced');
+  assert.equal(app.state.streams.get('phone:acceleration.x').value, -1);
+  app.advance(33); connection.emit('data', motion(-1));
+  assert.equal(app.sentMidi.at(-1)[2], 48);
+  app.tick(34);
+  assert.equal(app.sentMidi.length, 3, 'hidden timer does not double-advance smoothing');
+  app.setHidden(false);
+  assert.equal(app.state.armed, true, 'returning to the tab preserves output');
+  await app.element('#arm').fire('click'); app.setHidden(true);
+  app.advance(34); connection.emit('data', motion(1));
+  assert.equal(app.sentMidi.length, 3, 'explicit Stop remains effective in the background');
+});
+
+test('a packet after suspension disarms MIDI before it can hide a stale input gap', async () => {
+  const app = workspace(), {connection} = await app.pair();
+  connection.emit('data', motion(0)); app.route('phone:acceleration.x');
+  await app.element('#arm').fire('click'); app.tick(34); app.setHidden(true);
+  app.advance(2100); // No timer runs while the page is suspended.
+  connection.emit('data', motion(1));
+  assert.equal(app.state.armed, false);
+  assert.equal(app.sentMidi.length, 1);
+  assert.equal(app.state.streams.get('phone:acceleration.x').value, 1, 'monitor may receive fresh data without restarting MIDI');
+  app.advance(34); connection.emit('data', motion(-1));
+  assert.equal(app.sentMidi.length, 1);
+});
+
+test('hidden desktop still stops on phone pause, disconnect, unavailable MIDI, or page exit', async () => {
+  for (const reason of ['pause', 'disconnect', 'midi', 'pagehide']) {
+    const app = workspace(), {connection} = await app.pair();
+    connection.emit('data', motion(0)); app.route('phone:acceleration.x');
+    await app.element('#arm').fire('click'); app.tick(34); app.setHidden(true);
+    if(reason==='pause')connection.emit('data',{type:'paused'});
+    if(reason==='disconnect')connection.close();
+    if(reason==='midi'){app.state.output.state='disconnected';app.advance(34);connection.emit('data',motion(1));}
+    if(reason==='pagehide')app.pagehide();
+    assert.equal(app.state.armed,false,reason);
+    assert.equal(app.sentMidi.length,1,reason);
+  }
+});
+
+test('hidden desktop forwards local receiver samples without a polling timer', async () => {
+  const app = workspace({url:'http://localhost:8080/#token=test&bridgePort=8080&source=zigsim'});
+  const socket = app.sockets[0];
+  socket.packet({type:'hello',protocolVersion:1,udpPort:2055,addresses:[]});
+  const packet = value => ({type:'packet',format:'osc',source:{address:'127.0.0.1'},streams:[{id:'motion:x',label:'Motion X',value}]});
+  socket.packet(packet(0)); app.route('motion:x');
+  await app.element('#arm').fire('click'); app.tick(34); app.setHidden(true);
+  app.advance(34); socket.packet(packet(1));
+  assert.equal(app.state.armed,true);
+  assert.equal(app.sentMidi.at(-1)[2],127);
+  assert.equal(app.sentMidi.length,2);
+});
+
+test('hidden timer flushes a final coalesced sample once without repeatedly advancing smoothing', async () => {
+  const app = workspace(), {connection} = await app.pair();
+  connection.emit('data', motion(0)); app.route('phone:acceleration.x');
+  app.state.mappings[0].smoothing = 0.5;
+  await app.element('#arm').fire('click'); app.tick(34); app.setHidden(true);
+  app.advance(1); connection.emit('data', motion(1));
+  assert.equal(app.sentMidi.length,1);
+  app.advance(33); app.tick(34);
+  assert.equal(app.sentMidi.length,2,'a final burst value must not require another incoming packet');
+  assert.equal(app.sentMidi.at(-1)[2],95);
+  app.advance(34); app.tick(34);
+  assert.equal(app.sentMidi.length,2,'already-mapped data must not be processed twice');
+  assert.equal(app.state.routeValues.get('route'),0.75);
 });

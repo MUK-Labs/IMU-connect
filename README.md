@@ -89,7 +89,7 @@ Web MIDI sends to **existing** MIDI ports; it cannot create a virtual MIDI bus. 
 - **Windows:** Use an existing suitable MIDI port, or create a virtual port with a compatible routing tool such as [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html). Keep the routing tool running and select the same port in both applications.
 - **Linux:** Configure a virtual MIDI port or routing connection exposed by your system's MIDI setup. Availability depends on the browser and ALSA/JACK/PipeWire configuration.
 
-Enable the port for control input in the DAW or patch, then use its MIDI-learn or mapping feature. Keep the desktop tab open and active.
+Enable the port for control input in the DAW or patch, then use its MIDI-learn or mapping feature. Keep the desktop tab open. You can switch to your DAW, another app, or another browser tab while MIDI continues.
 
 For each mapping:
 
@@ -99,7 +99,7 @@ For each mapping:
 
 Move the sensor through your desired gesture, then click **Use observed range** to set its input bounds. Smoothing and inversion help shape the response. Give enabled mappings distinct channel/CC destinations; conflicting destinations prevent output from starting.
 
-MIDI output starts **disabled**. Lost or stale input, a hidden desktop tab, a disconnected MIDI output, or a mapping edit disarms it. Resume and click Start MIDI output again when ready. Hiding the phone page pauses its sensors until you tap Start sensors again. The browser's **demo mode never sends MIDI**.
+MIDI output starts **disabled**. Lost or stale input, a disconnected MIDI output, or a mapping edit disarms it. Switching away from the desktop tab keeps output running while fresh sensor data arrives. Resume and click Start MIDI output again when ready. Hiding the phone page pauses its sensors until you tap Start sensors again. The browser's **demo mode never sends MIDI**.
 
 Mappings are saved in this browser when local storage is available. Use **Export preset** and **Import preset** to move them between browsers or sessions. Restored and imported mappings begin disabled so you can check their sources before enabling them.
 
@@ -110,6 +110,7 @@ Mappings are saved in this browser when local storage is available. Use **Export
 - **Phone connects but no readings arrive:** Tap Start sensors after the connection is ready, allow motion access if asked, move the phone, and keep the page visible. A permission prompt is not shown in every browser. Try the phone's main browser instead of an embedded QR-reader browser. A connection alone does not prove sensor availability.
 - **Motion permission denied:** Check the browser's site permissions and rescan the current QR code after reloading the phone page. Once connected, tap Start sensors again. Browsers that request permission need that explicit user action.
 - **No MIDI output listed:** Create or enable a MIDI bus first, grant browser MIDI permission, and check browser support. Selecting an output does not enable sending by itself.
+- **Background use:** The laptop tab can stay in the background. Keep the phone’s sensor page visible and both devices awake. Browser suspension or system sleep can still interrupt delivery; after an input gap of two seconds, start MIDI output again.
 - **DAW receives nothing:** Enable MIDI sending, verify fresh mapped streams, and enable the same input port/channel in the DAW.
 - **Receiver cannot connect:** Keep its launcher terminal open and use the fresh tokenized URL printed by that process. If Pages cannot reach it, allow local/loopback access in browser site permissions or use the printed local URL.
 - **Receiver connects but no packets arrive:** Check phone destination IP, UDP port, same-network routing, firewall, VPN, and guest-network isolation. For ZIG SIM, also check Local Network permission, UDP/OSC settings, enabled sensors, and the Start tab. For undecodable packets, verify the sender's format.

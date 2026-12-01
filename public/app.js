@@ -8,6 +8,8 @@ import { observeConnection, formatConnectionDiagnostics } from './connection-dia
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const diagnosticObservers = new Set();
+let lastMappingTick = -Infinity;
+let lastMappedPacketCount = 0;
 $('#pair-relay').textContent = relayStatus;
 const state = { source: 'browser', zigLastSample: 0, mode: 'idle', streams: new Map(), focus: null, count: 0, rate: 0, rateSince: performance.now(), lastSample: 0, peer: null, connection: null, pendingConnections: new Set(), socket: null, pairKey: null, phoneLink: null, midi: null, output: null, armed: false, mappings: [], routeValues: new Map(), sentValues: new Map(), lastRateCount: 0, demoTimer: null, generation: 0 };
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -143,6 +145,9 @@ function acceptSamples(values, source) {
     ids.add(sample.id);
   }
   const now = Date.now();
+  // Check before refreshing timestamps: a packet after sleep must not hide a
+  // stale input gap and silently resume an armed MIDI output.
+  checkMidiReady();
   let accepted = 0;
   for (const sample of values) {
     if (!state.streams.has(sample.id) && state.streams.size >= 256) continue;
@@ -159,6 +164,9 @@ function acceptSamples(values, source) {
   state.lastSample = now; state.count++;
   if (values.some(sample => sample.label.startsWith('ZIG SIM · '))) state.zigLastSample = now;
   $('#setup-status').textContent = state.mode === 'demo' ? 'Simulated values arriving. Demo never sends MIDI.' : 'Sensor values are arriving. Open the signal monitor.';
+  // Hidden-tab timers may run only once a second. Network events keep control
+  // changes responsive while the user works in a DAW or another browser tab.
+  if (document.hidden && state.armed) processMappings();
   return true;
 }
 
@@ -438,23 +446,39 @@ function armProblem() {
   const enabled=state.mappings.filter(m=>m.enabled);if(!enabled.length)return 'Enable at least one mapping.';
   if(detectConflicts(enabled).length)return 'Enabled mappings share a MIDI channel and CC. Give each route a unique destination.';
   if(enabled.some(m=>!state.streams.has(m.streamId)||!isFresh(state.streams.get(m.streamId).updated)))return 'An enabled mapping has no fresh signal. Reconnect its source or disable that mapping.';
-  if(document.hidden)return 'Keep this tab visible to send MIDI.';
   return null;
 }
 function updateArm() {const problem=armProblem();const button=$('#arm');button.disabled=!state.armed&&!!problem;button.textContent=state.armed?'Stop MIDI output':'Start MIDI output';button.classList.toggle('armed',state.armed);button.title=problem||'Send mapped CC values to the selected MIDI port';if(state.armed)$('#midi-status').textContent='MIDI output is running. Move your phone to send control changes.';else if(state.output)$('#midi-status').textContent=problem||'Ready. Output stays off until you start it.';}
 $('#arm').addEventListener('click',()=> {if(state.armed){disarm();return;}const problem=armProblem();if(problem)return notice(problem);state.routeValues.clear();state.sentValues.clear();state.armed=true;notice('');updateArm();});
-setInterval(()=> {
-  if(state.armed&&armProblem()){disarm('MIDI output stopped because a source or output is no longer ready. Check the connection, then start output again.');}
+function checkMidiReady() {
+  if(state.armed&&armProblem())disarm('MIDI output stopped because a source or output is no longer ready. Check the connection, then start output again.');
+}
+function processMappings() {
+  checkMidiReady();
+  const now = performance.now();
+  // Match the phone's 34 ms cadence with a little room for arrival jitter, and
+  // coalesce faster input bursts instead of flooding the MIDI port.
+  if(document.hidden && now-lastMappingTick<33)return;
+  lastMappingTick=now;
+  lastMappedPacketCount=state.count;
   for(const mapping of state.mappings) {
     const stream=state.streams.get(mapping.streamId);if(!mapping.enabled||!stream||!isFresh(stream.updated))continue;
     const value=mapValue(stream.value,mapping,state.routeValues.get(mapping.id)??null);state.routeValues.set(mapping.id,value.value);
-    const reading=[...document.querySelectorAll('[data-reading]')].find(node=>node.dataset.reading===mapping.id);if(reading)reading.textContent=`CC ${value.midi}`;
+    if(!document.hidden){const reading=[...document.querySelectorAll('[data-reading]')].find(node=>node.dataset.reading===mapping.id);if(reading)reading.textContent=`CC ${value.midi}`;}
     if(state.armed && state.sentValues.get(mapping.id)!==value.midi) {try{state.output.send(midiMessage(mapping.channel,mapping.cc,value.midi));state.sentValues.set(mapping.id,value.midi);}catch{disarm('The MIDI port stopped accepting messages. Reconnect it and try again.');break;}}
   }
-}, 34);
+}
+setInterval(()=>{
+  if(document.hidden){
+    checkMidiReady();
+    // Flush the last coalesced packet even if no later packet arrives. Do not
+    // advance smoothing again for input already handled by a network event.
+    if(state.armed&&state.count!==lastMappedPacketCount)processMappings();
+  }else processMappings();
+},34);
 setInterval(()=>{const now=performance.now(), elapsed=now-state.rateSince;state.rate=elapsed>0?Math.round((state.count-state.lastRateCount)*1000/elapsed):0;state.lastRateCount=state.count;state.rateSince=now;updateStats();},1000);
-setInterval(()=>{renderStreams();drawPlot();},100);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)disarm('MIDI output paused while this tab was hidden. Start it again when ready.');});
+setInterval(()=>{if(!document.hidden){renderStreams();drawPlot();}},100);
+document.addEventListener('visibilitychange',()=>{checkMidiReady();if(!document.hidden){renderStreams();drawPlot();updateStats();}});
 window.addEventListener('pagehide',()=>disconnect());
 window.addEventListener('resize',drawPlot);
 renderMappings();updateStats();
