@@ -41,6 +41,8 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
   let replacedUrl;
   const peers = [];
   const connections = [];
+  const reloadHashes = [];
+  const location = { hash, pathname: '/phone.html', search: '', reload() { reloadHashes.push(this.hash); } };
   const element = id => {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTargetStub(), {
       textContent: '', dataset: {}, style: {}, disabled: false, hidden: false,
@@ -87,8 +89,8 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
   }
   const context = vm.createContext({
     Peer: PeerStub, document, window, navigator: {}, URLSearchParams, Date,
-    location: { hash, pathname: '/phone.html', search: '' },
-    history: { replaceState(_state, _unused, url) { if (historyThrows) throw new Error('Simulated history SecurityError'); replacedUrl = url; } },
+    location,
+    history: { replaceState(_state, _unused, url) { if (historyThrows) throw new Error('Simulated history SecurityError'); replacedUrl = url; location.hash = ''; } },
     performance: { now: () => now },
     setTimeout: (callback, delay = 0) => { timers.set(++timerId, { callback, interval: false, delay, due: now + delay }); return timerId; },
     clearTimeout: id => timers.delete(id),
@@ -114,7 +116,7 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     }
   }
   return {
-    element, window, document, sent, permissionCalls, pendingPermissions, peers, connections,
+    element, window, document, location, reloadHashes, sent, permissionCalls, pendingPermissions, peers, connections,
     get peer() { return peer; },
     get connection() { return connection; },
     get replacedUrl() { return replacedUrl; },
@@ -132,6 +134,7 @@ function createPhone({ permissions = 'granted', hash = '#receiver=desktop-test&k
     peerError(type, target = peer) { target.emit('error', { type }); },
     closeChannel(target = connection) { target.close(); },
     setConnectThrows(value) { connectThrows = value; },
+    changeHash(value) { location.hash = value; window.dispatch('hashchange'); },
     clickStart() { return element('start-sensors').dispatch('click')[0]; },
     motion(event) { window.dispatch('devicemotion', event); },
     orientation(event) { window.dispatch('deviceorientation', event); },
@@ -369,4 +372,38 @@ test('signaling errors offer retry before acceptance but do not kill an establis
   assert.equal(connected.element('start-sensors').disabled, false);
   assert.equal(connected.element('pair-again').hidden, true);
   assert.equal(connected.connection.open, true);
+});
+
+test('a fresh pairing fragment stops the active sensor session and reloads the new URL once', async () => {
+  const phone = createPhone();
+  phone.pair(); await phone.clickStart();
+  phone.motion({ acceleration: { x: 1 } }); phone.tick(34);
+  const oldConnection = phone.connection, oldPeer = phone.peer;
+  const freshLink = '#receiver=new-desktop&key=new-session-key';
+  phone.changeHash(freshLink);
+  assert.equal(phone.window.count('devicemotion'), 0);
+  assert.equal(phone.window.count('deviceorientation'), 0);
+  assert.equal(phone.intervalCount, 0);
+  assert.equal(oldConnection.closed, true);
+  assert.equal(oldPeer.destroyed, true);
+  assert.deepEqual(phone.reloadHashes, [freshLink]);
+  assert.equal(phone.location.hash, freshLink, 'the new pairing secret must remain in the URL until the reload consumes it');
+  oldConnection.emit('data', { type: 'accepted' });
+  assert.equal(phone.element('start-sensors').disabled, true, 'the old session cannot re-enable sensors while reloading');
+  phone.changeHash(freshLink);
+  assert.equal(phone.reloadHashes.length, 1);
+  phone.motion({ acceleration: { x: 2 } }); phone.tick(100);
+  assert.equal(phone.packets().length, 1);
+});
+
+test('empty, unrelated or incomplete fragments leave the current sensor session running', async () => {
+  const phone = createPhone();
+  phone.pair(); await phone.clickStart();
+  for (const fragment of ['', '#', '#help', '#receiver=new-desktop', '#key=new-key', '#receiver=&key=new-key', '#receiver=new-desktop&key=%20']) {
+    phone.changeHash(fragment);
+    assert.equal(phone.reloadHashes.length, 0, fragment);
+    assert.equal(phone.connection.open, true, fragment);
+    assert.equal(phone.window.count('devicemotion'), 1, fragment);
+    assert.equal(phone.intervalCount, 1, fragment);
+  }
 });

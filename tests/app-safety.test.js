@@ -10,7 +10,7 @@ const source = (await readFile(new URL('../public/app.js', import.meta.url), 'ut
 
 function workspace(options = {}) {
   let time = 10_000, sequence = 0;
-  const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [], replacedUrls = [];
+  const elements = new Map(), intervals = [], timeouts = [], peers = [], sockets = [], replacedUrls = [], qrCodes = [];
   class Element {
     constructor(tag = 'div') { this.tag = tag; this.dataset = {}; this.children = []; this.options = []; this.listeners = new Map(); this.style = {}; this.value = ''; this.clientWidth = 0; this.clientHeight = 0; this.classList = { toggle() {}, add() {}, remove() {} }; }
     addEventListener(name, callback) { this.listeners.set(name, callback); }
@@ -52,7 +52,7 @@ function workspace(options = {}) {
     addEventListener() {},
   };
   const context = vm.createContext({
-    ...mapping, validateMotion, Peer, QRCode: { toCanvas: async () => {} },
+    ...mapping, validateMotion, Peer, QRCode: { toCanvas: async (_canvas, url) => { qrCodes.push(url); } },
     document, devicePixelRatio: 1, navigator: {}, window: { scrollTo() {}, addEventListener() {} },
     location: new URL(options.url || 'https://example.com/'),
     history: { replaceState(_state, _title, url) { replacedUrls.push(url); } }, localStorage: { getItem() { return null; }, setItem() {} },
@@ -83,7 +83,7 @@ function workspace(options = {}) {
     return { peer, connection };
   }
   return {
-    ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls,
+    ...hooks, element, pair, offer, Connection, sentMidi, sockets, route, timeouts, replacedUrls, qrCodes,
     advance(ms) { time += ms; },
     elapse(ms) {
       const target = time + ms;
@@ -98,6 +98,26 @@ function workspace(options = {}) {
   };
 }
 const motion = value => ({ type: 'motion', timestamp: 1000, values: [{ id: 'acceleration.x', label: 'Acceleration X', value }] });
+
+test('new pairing codes reload the phone document while keeping the secret in the fragment', async () => {
+  const app = workspace({ url: 'http://localhost:8080/' });
+  await app.offer();
+  const first = new URL(app.qrCodes.at(-1));
+  assert.equal(first.origin, 'https://muk-labs.github.io');
+  assert.equal(first.pathname, '/IMU-connect/phone.html');
+  assert.ok(first.searchParams.get('v'));
+  assert.deepEqual([...first.searchParams.keys()], ['v']);
+  assert.equal(new URLSearchParams(first.hash.slice(1)).get('key'), app.state.pairKey);
+  assert.equal(app.state.phoneLink, first.href);
+  app.advance(1);
+  await app.offer();
+  const second = new URL(app.qrCodes.at(-1));
+  assert.notEqual(first.search, second.search, 'reopening a new code is not just a hash navigation');
+  assert.notEqual(first.hash, second.hash);
+  assert.deepEqual([...second.searchParams.keys()], ['v']);
+  assert.equal(new URLSearchParams(second.hash.slice(1)).get('key'), app.state.pairKey);
+  assert.equal(app.state.phoneLink, second.href, 'Copy phone link uses the same fresh URL as the QR code');
+});
 
 test('slow ICE negotiation gets its own deadline before the pairing handshake starts', async () => {
   const app = workspace(), { peer, connection } = await app.offer();

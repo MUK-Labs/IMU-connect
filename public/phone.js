@@ -20,6 +20,7 @@ let accepted = false;
 let running = false;
 let requesting = false;
 let generation = 0;
+let reloadingPairingLink = false;
 let pairingTimer = null;
 let sendTimer = null;
 let noDataTimer = null;
@@ -369,6 +370,16 @@ ui.start.addEventListener('click', startSensors);
 ui.pair.addEventListener('click', pair);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && running) stopSensors({ message: 'Sending paused when this page moved into the background. Tap Start sensors to resume.' });
+});
+window.addEventListener('hashchange', () => {
+  const updated = new URLSearchParams(location.hash.slice(1));
+  if (reloadingPairingLink || !updated.get('receiver')?.trim() || !updated.get('key')?.trim()) return;
+  // Pasting a new pairing link into this tab may navigate only its fragment.
+  // Stop the old session before reloading to consume the new URL and key.
+  reloadingPairingLink = true;
+  generation++;
+  destroyPairing();
+  location.reload();
 });
 window.addEventListener('pagehide', () => {
   stopSensors();

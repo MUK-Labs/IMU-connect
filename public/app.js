@@ -170,6 +170,8 @@ $('#pair').addEventListener('click', async () => {
     clearTimeout(readyTimeout); if (generation !== state.generation) return;
     const local = ['127.0.0.1','localhost'].includes(location.hostname);
     const phone = new URL('phone.html', local ? 'https://muk-labs.github.io/IMU-connect/' : location.href);
+    // A fresh document URL avoids stale HTML and fragment-only navigation to an old session.
+    phone.searchParams.set('v', Date.now().toString(36));
     phone.hash = new URLSearchParams({receiver:id, key:state.pairKey}).toString();
     state.phoneLink = phone.href;
     try { await QRCode.toCanvas($('#qr'), phone.href, { width:220, margin:2, color:{dark:'#153e35',light:'#ffffff'} }); }
