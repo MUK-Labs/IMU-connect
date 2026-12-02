@@ -4,3 +4,4 @@
 
 .connection-details pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font: .78rem/1.6 ui-monospace,monospace;text-align:left}.connection-details .fine{font-size:.75rem;line-height:1.5;text-align:left}
 .wake-note{font-size:.8125rem;line-height:1.5;text-align:center;color:var(--muted);margin:14px auto 0;max-width:355px}.wake-note[data-state="active"]{color:var(--accent)}.wake-note[data-state="warning"],.wake-note[data-state="unsupported"]{color:#f5d0b9}.wake-retry{min-height:44px;font-size:.875rem}
+footer .author-credit{display:block;margin-top:6px;color:var(--muted)}footer .author-credit a{color:inherit;text-underline-offset:3px}
