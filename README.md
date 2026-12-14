@@ -1,4 +1,4 @@
-# IMU-connect
+# [IMU-connect](https://muk-labs.github.io/IMU-connect/)
 
 Use your smartphone as a movement controller for a DAW or patch. Send motion from **ZIG SIM**, HyperIMU, another OSC app, or the phone's browser; see live streams and map them to MIDI CC. No Ableton Live or Max device is required.
 
